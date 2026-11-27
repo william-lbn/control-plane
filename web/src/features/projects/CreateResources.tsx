@@ -4,6 +4,7 @@ import { api, projectPath } from '../../api';
 import type { Branch, Operation, Capabilities, PostgresRuntime } from '../../api';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
+import { branchComputeFields } from './branchComputeFields';
 
 type Kind = 'project' | 'branch' | 'endpoint';
 type Bounds = {
@@ -306,7 +307,7 @@ export function CreateResource({
           ? {
               name,
               parent_branch_id: parent,
-              create_endpoint: withEndpoint,
+              ...branchComputeFields(withEndpoint, password, bounds),
               ...(parentFunctions?.enabled
                 ? {
                     function_copy_policy: functionPolicy,
@@ -324,8 +325,6 @@ export function CreateResource({
                   : pointKind === 'lsn'
                     ? { parent_lsn: point }
                     : {}),
-              password: withEndpoint ? password : '',
-              autoscaling: bounds,
             }
           : {
               branch_id: branchId,
