@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { api, endpointPath, projectPath } from '../../api';
+import { useEffect, useRef, useState } from 'react';
+import { api, ApiError, endpointPath, projectPath } from '../../api';
 import type { Endpoint, Operation } from '../../api';
 import { fmt, stateLabel, status, PageHeading } from '../../shared/ui';
 import { useEndpointSelection } from '../../shared/useEndpointSelection';
@@ -30,6 +30,9 @@ export function Compute({
   const [scaleToZero, setScaleToZero] = useState(false);
   const [idleTimeout, setIdleTimeout] = useState(300);
   const [busy, setBusy] = useState(false);
+  const suspendRequests = useRef(
+    new Map<string, { version: number; key: string; operationId?: string }>(),
+  );
   const [deleting, setDeleting] = useState<Endpoint | null>(null);
   useEffect(() => {
     if (!endpoint) return;
@@ -91,23 +94,49 @@ export function Compute({
     }
   }
   async function suspend() {
-    if (!endpoint) return;
+    if (!endpoint || busy) return;
+    const { id, version } = endpoint;
     setBusy(true);
     try {
-      const accepted = await api<{ operation: Operation }>(
-        endpointPath(projectId, endpoint.id) + '/suspend',
-        { method: 'POST' },
-      );
+      let intent = suspendRequests.current.get(id);
+      if (!intent) {
+        // 暂停请求的版本与请求号一起冻结。响应中断时仍查询原操作。
+        intent = { version, key: newRequestKey() };
+        suspendRequests.current.set(id, intent);
+      }
+      if (!intent.operationId) {
+        try {
+          const accepted = await api<{ operation: Operation }>(
+            endpointPath(projectId, id) + '/suspend',
+            {
+              method: 'POST',
+              headers: {
+                'Idempotency-Key': intent.key,
+                'If-Match': `"${intent.version}"`,
+              },
+            },
+          );
+          intent.operationId = accepted.operation.id;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 412) {
+            suspendRequests.current.delete(id);
+            await onChanged();
+          }
+          throw error;
+        }
+      }
       for (let i = 0; i < 130; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const op = await api<Operation>(
-          `${projectPath(projectId)}/operations/${accepted.operation.id}`,
+          `${projectPath(projectId)}/operations/${intent.operationId}`,
         );
         if (op.state === 'succeeded') {
           await onChanged();
+          suspendRequests.current.delete(id);
           return;
         }
-        if (op.state === 'failed') throw new Error(`${op.error_code}: ${op.error_message}`);
+        if (op.state === 'failed' || op.state === 'cancelled')
+          throw new Error(`${op.error_code}: ${op.error_message}`);
       }
       throw new Error('缩零操作仍在运行，请查看操作记录');
     } catch (e) {
