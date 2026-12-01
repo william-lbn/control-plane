@@ -5,20 +5,7 @@ import { fmt, PageHeading, stateLabel } from '../../shared/ui';
 import { useEndpointSelection } from '../../shared/useEndpointSelection';
 import { RuntimeHealth } from './RuntimeHealth';
 import { monitoringSnapshot } from './snapshot';
-
-const serviceLabels: Record<string, string> = {
-  verified: '已核验证书与名称',
-  established: '已建立加密连接',
-  verification_failed: '证书验证失败',
-  bound_query_succeeded: '原租户与时间线统计查询成功',
-  authentication_rejected: '探针角色认证被拒绝',
-  not_reached: '未到达 SQL 阶段',
-  not_attempted: '本次未发起 SQL',
-  unknown: '尚无确证',
-  source_unavailable: '采集来源或身份核验未就绪',
-  connect_unconfirmed: '未确认连接建立',
-  query_unconfirmed: '未确认统计查询完成',
-};
+import { serviceProbeObservation, serviceProbeThreshold } from './serviceProbe';
 
 function Sparkline({
   items,
@@ -305,27 +292,14 @@ export function Monitoring({
           <section aria-label="端点服务探测">
             <h3>端点服务探测</h3>
             <p>
-              控制面 Worker 经 Proxy 使用平台探针角色读取 PostgreSQL。此来源未采集公网客户端体验。
+              控制面 Worker 经 Proxy 使用平台探针角色读取 PostgreSQL。此来源未采集实际客户端体验。
             </p>
             <p>
               查询截至 {fmt(probe.query_cutoff)} · 窗口内 {probe.sample_count} 条来源记录，其中{' '}
               {probe.bound_sql_count} 条确认 SQL 返回。
             </p>
-            {probe.latest_sample_at ? (
-              <p>
-                最近来源记录 {fmt(probe.latest_sample_at)}（
-                {probe.freshness === 'stale' ? '已过期' : '在采集时限内'}）。 该次 TLS：
-                {serviceLabels[probe.tls_state] || '尚无确证'}；SQL：
-                {serviceLabels[probe.sql_state] || '尚无确证'}。
-                {['source_unavailable', 'connect_unconfirmed', 'query_unconfirmed'].includes(
-                  probe.latest_stage,
-                ) && serviceLabels[probe.latest_stage] + '。'}
-                {probe.last_bound_sql_at &&
-                  `窗口内最后一次确认 SQL 返回于 ${fmt(probe.last_bound_sql_at)}。`}
-              </p>
-            ) : (
-              <p>所选窗口没有合格的端点探测样本。</p>
-            )}
+            {probe.stale_after_seconds != null && <p>{serviceProbeThreshold(probe)}</p>}
+            <p>{serviceProbeObservation(probe, fmt)}</p>
           </section>
         )}
         <div className="source-grid">

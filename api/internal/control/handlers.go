@@ -855,12 +855,12 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 			fresh = seconds <= 90
 		}
 	}
-	serviceProbe := projectServiceProbe(items, cutoff)
+	serviceProbe := projectServiceProbe(items, cutoff, s.serviceProbePolicy)
 	for _, item := range items {
 		delete(item, "probe_stage")
 	}
 	jsonResponse(w, 200, map[string]any{"endpoint_id": r.PathValue("endpoint"), "period": period, "service_probe": serviceProbe,
-		"sample_interval_seconds": 30, "retention_days": 7, "sample_count": len(items), "latest_age_seconds": age, "fresh": fresh,
+		"sample_interval_seconds": int(monitorSampleInterval / time.Second), "retention_days": 7, "sample_count": len(items), "latest_age_seconds": age, "fresh": fresh,
 		"sources": map[string]string{"allocation": "NeonVM Kubernetes CRD", "usage": "metrics-server / runner Pod", "postgres": "pg_stat_database / pg_stat_activity"}, "items": items})
 }
 

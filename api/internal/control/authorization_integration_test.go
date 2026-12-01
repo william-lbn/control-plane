@@ -101,15 +101,26 @@ func TestTenantAuthorizationIntegration(t *testing.T) {
 		return value
 	}
 	t.Run("endpoint service probe uses current project access", func(t *testing.T) {
+		// Use the same configuration parser as the serving process.
+		s.serviceProbePolicy, err = parseServiceProbePolicy("300")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.serviceProbePolicy = serviceProbePolicy{} })
 		path := "/api/v1/projects/prj_a/endpoints/ep_a/metrics?period=15m"
 		read := func(actor string) map[string]any {
 			return request(t, actor, "GET", path, "", "", 200)["service_probe"].(map[string]any)
 		}
-		if view := read("bob"); view["freshness"] != "no_sample" || view["latest_sample_at"] != nil {
+		if view := read("bob"); view["freshness"] != "no_sample" || view["latest_sample_at"] != nil || view["stale_after_seconds"] != float64(300) || view["threshold_source"] != "site_configuration" {
 			t.Fatalf("empty source: %v", view)
 		}
 		exec(t, `INSERT INTO metric_samples(endpoint_id,sampled_at,observed_state,connections,dsga_vm_uid,dsga_pg_started_at,dsga_pg_sessions)
 			VALUES('ep_a', now()-interval '2 minutes','active',0,'original-vm',now()-interval '1 hour',0)`)
+		history := request(t, "bob", "GET", path, "", "", 200)
+		probe := history["service_probe"].(map[string]any)
+		if history["sample_interval_seconds"] != float64(30) || history["fresh"] != false || probe["freshness"] != "fresh" || probe["tls_state"] != "unknown" || probe["sample_count"] != float64(1) {
+			t.Fatalf("read-side threshold or original sample qualification changed: %v", history)
+		}
 		exec(t, `INSERT INTO metric_samples(endpoint_id,sampled_at,observed_state,dsga_probe_stage)
 			VALUES('ep_a',now()-interval '1 second','active','tls_rejected')`)
 		request(t, "dave", "GET", path, "", "", 404)

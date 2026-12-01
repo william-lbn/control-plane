@@ -71,6 +71,9 @@ spec:
             {{- end }}
           resources: {{ toYaml .Values.api.resources | nindent 12 }}
           env:
+            {{- with .Values.api.serviceProbeStaleAfterSeconds }}
+            - {name: NEON_SERVICE_PROBE_STALE_AFTER_SECONDS, value: {{ . | quote }}}
+            {{- end }}
             {{- include "neonControl.providerEnv" (dict "root" . "private" false) | nindent 12 }}
             - {name: NEON_CONTROL_PROCESS_ROLE, value: {{ ternary "api" "all" .Values.worker.enabled | quote }}}
             - {name: NEON_V2_BIND, value: ':8788'}

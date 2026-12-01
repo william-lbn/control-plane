@@ -166,6 +166,9 @@ worker:
     limits: {cpu: '1', memory: 512Mi}
 api:
   nodeSelector: {}
+  # Optional display threshold for the Worker SQL/TLS probe. By default a
+  # sample expires after three 30-second collection intervals.
+  serviceProbeStaleAfterSeconds: null
   # Multiple APIs still require external connection fencing and a separate gate.
   replicaCount: 1
   image: {reference: '', pullPolicy: IfNotPresent}

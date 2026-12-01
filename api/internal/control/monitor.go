@@ -42,8 +42,10 @@ const dsgaStatisticsSQL = `SELECT
  FROM pg_catalog.pg_stat_database WHERE datname=pg_catalog.current_database()
  AND current_setting('track_activities')='on'`
 
+const monitorSampleInterval = 30 * time.Second
+
 func (s *server) runMonitor(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(monitorSampleInterval)
 	defer ticker.Stop()
 	s.collect(ctx)
 	for {

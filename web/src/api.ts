@@ -166,6 +166,8 @@ export type MetricHistory = {
     sample_count: number;
     bound_sql_count: number;
     freshness: 'fresh' | 'stale' | 'no_sample';
+    stale_after_seconds?: number;
+    threshold_source?: 'worker_interval_default' | 'site_configuration';
     latest_stage: string;
     tls_state: string;
     sql_state: string;

@@ -29,25 +29,26 @@ import (
 var migrations embed.FS
 
 type server struct {
-	db                *pgxpool.Pool
-	kube              *kubeClient
-	logger            *slog.Logger
-	idempotencyKey    []byte
-	proxyHost         string
-	proxyPort         string
-	secureCookies     bool
-	backendKeys       *backendKeyring
-	processRole       processRole
-	storage           *storageBlobs
-	functions         *functionsPlatform
-	ai                *aigateway.Config
-	aiProviders       *aiProviderSettings
-	consoleOIDC       *consoleOIDCSettings
-	platform          *platformPolicy
-	billing           *billingSettings
-	functionSlotsOnce sync.Once
-	functionSlots     chan struct{}
-	realtime          *realtimeRuntime
+	db                 *pgxpool.Pool
+	kube               *kubeClient
+	logger             *slog.Logger
+	idempotencyKey     []byte
+	proxyHost          string
+	proxyPort          string
+	secureCookies      bool
+	backendKeys        *backendKeyring
+	processRole        processRole
+	serviceProbePolicy serviceProbePolicy
+	storage            *storageBlobs
+	functions          *functionsPlatform
+	ai                 *aigateway.Config
+	aiProviders        *aiProviderSettings
+	consoleOIDC        *consoleOIDCSettings
+	platform           *platformPolicy
+	billing            *billingSettings
+	functionSlotsOnce  sync.Once
+	functionSlots      chan struct{}
+	realtime           *realtimeRuntime
 }
 
 func env(name, fallback string) string {
@@ -239,6 +240,10 @@ func runProcess(ctx context.Context, role processRole) error {
 		}
 	}
 	if role != roleWorker {
+		s.serviceProbePolicy, err = parseServiceProbePolicy(os.Getenv(serviceProbeThresholdEnv))
+		if err != nil {
+			return err
+		}
 		s.billing, err = loadBillingSettings()
 		if err != nil {
 			return err
