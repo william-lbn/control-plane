@@ -79,7 +79,14 @@ func dsgaQualificationJob(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, nodeUI
 		return nil, nil, errDSGACreationIdentity
 	}
 	name := "dsga-qjob-" + managedSQLDigest([]byte(string(vm.UID) + "/" + fmt.Sprint(boot)))[:40]
-	cfg := qualificationissuer.CollectorConfig{ProtocolVersion: 1, Binding: journal.Binding{Namespace: vm.Namespace, Name: vm.Name, VMUID: vm.UID, Incarnation: plan.Incarnation}, NodeName: vm.Status.Node, NodeUID: nodeUID,
+	protocol := uint32(1)
+	if plan.VM.GenericGuest.usesRuntime4() || s.ProtocolVersion == 2 {
+		if !plan.VM.GenericGuest.usesRuntime4() || s.ProtocolVersion != 2 || plan.VM.validateResourceBudget(plan.Budget) != nil {
+			return nil, nil, errDSGACreationPlan
+		}
+		protocol = 3
+	}
+	cfg := qualificationissuer.CollectorConfig{ProtocolVersion: protocol, Binding: journal.Binding{Namespace: vm.Namespace, Name: vm.Name, VMUID: vm.UID, Incarnation: plan.Incarnation}, NodeName: vm.Status.Node, NodeUID: nodeUID,
 		ControlSocketPath: "/run/dsga-resource/" + s.ResourceReadSocketName, TimeoutSeconds: 120, OutputDirectory: "/out/evidence", Targets: s.Targets}
 	if cfg.Validate() != nil {
 		return nil, nil, errDSGACreationPlan

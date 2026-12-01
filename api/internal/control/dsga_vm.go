@@ -104,7 +104,7 @@ func (v dsgaVMProfile) validate() error {
 		if v.TLSClusterIssuer != "" || v.GenericGuest == nil {
 			return errDSGACreationPlan
 		}
-		if _, err := v.GenericGuest.templates(); err != nil {
+		if _, _, err := v.GenericGuest.templates(); err != nil {
 			return err
 		}
 	} else {
@@ -170,7 +170,17 @@ func (v dsgaVMProfile) validateResourceBudget(b dsgaBootstrapBudget) error {
 		return errDSGACreationPlan
 	}
 	upper, err := v.ResourceLimits.TotalUpperBytes()
-	if err != nil || upper > b.MinimumGuestMemoryBytes || uint64(v.ResourceLimits.MemoryMaxBytes) < b.BootstrapBufferBytes {
+	if err != nil || upper > b.MinimumGuestMemoryBytes {
+		return errDSGACreationPlan
+	}
+	if v.GenericGuest.usesRuntime4() {
+		if v.ProtocolVersion != 5 ||
+			resourceguard.ValidateGuestPagePoolBootstrapBuffers(v.GenericGuest.PolicyTemplates, *v.ResourceLimits, b.BootstrapBufferBytes) != nil {
+			return errDSGACreationPlan
+		}
+		return v.GenericGuest.validateHugeSupply(*v.ResourceLimits, b.BootstrapBufferBytes)
+	}
+	if uint64(v.ResourceLimits.MemoryMaxBytes) < b.BootstrapBufferBytes {
 		return errDSGACreationPlan
 	}
 	return nil
