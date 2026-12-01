@@ -16,6 +16,10 @@
 {{- $config = replace "listen 8080;" "listen 8080 ssl;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_certificate /run/neon-web-tls/tls.crt;\n    ssl_certificate_key /run/neon-web-tls/tls.key;" $config -}}
 {{- end -}}
 {{- $gateway := include "neonControl.storageGatewayService" . -}}
+{{- with .Values.objectEntrances -}}
+{{- $authority := trimPrefix "https://" .consoleOrigin -}}
+{{- $config = replace "server_name _;" (printf "server_name _;\n    if ($http_host != \"%s\") { return 421; }" $authority) $config -}}
+{{- end -}}
 {{- if $gateway -}}
 {{- $config = replace "proxy_pass http://neon-control-api:8788; # storage-public-upstream" (printf "proxy_pass http://%s:8793; # storage-public-upstream" $gateway) $config -}}
 {{- end -}}
@@ -94,9 +98,9 @@ spec:
             {{- if $tls }}
             - {name: web-tls, mountPath: /run/neon-web-tls, readOnly: true}
             {{- end }}
-          startupProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}}, periodSeconds: 5, failureThreshold: 20}
-          readinessProbe: {httpGet: {path: /readyz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}}, periodSeconds: 10}
-          livenessProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}}, periodSeconds: 15}
+          startupProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}{{ if .Values.objectEntrances }}, httpHeaders: [{name: Host, value: {{ trimPrefix "https://" .Values.objectEntrances.consoleOrigin | quote }}}]{{ end }}}, periodSeconds: 5, failureThreshold: 20}
+          readinessProbe: {httpGet: {path: /readyz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}{{ if .Values.objectEntrances }}, httpHeaders: [{name: Host, value: {{ trimPrefix "https://" .Values.objectEntrances.consoleOrigin | quote }}}]{{ end }}}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}{{ if .Values.objectEntrances }}, httpHeaders: [{name: Host, value: {{ trimPrefix "https://" .Values.objectEntrances.consoleOrigin | quote }}}]{{ end }}}, periodSeconds: 15}
       volumes:
         - {name: config, configMap: {name: {{ $name }}-web}}
         - {name: temporary, emptyDir: {sizeLimit: 64Mi}}
