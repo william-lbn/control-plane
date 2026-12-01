@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	dsgapi "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/qualificationissuer"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	core "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,6 +63,91 @@ func TestDSGASupplyConfiguredPoolRequiresCompleteLeaseSet(t *testing.T) {
 				t.Fatal("incomplete lease set accepted for frozen placement")
 			}
 		})
+	}
+}
+
+func TestDSGASupplyQualificationMatchesFrozenGuestLimits(t *testing.T) {
+	_, plan := supplyFixture(t, 17)
+	s := plan.VM.supply()
+	s.ProtocolVersion = 2
+	original := plan.VM.ResourceLimits
+	original.PidsMaxTasks, original.AddressSpaceMaxBytes = 128, 1<<30
+	original.SystemMemoryMaxBytes, original.OutsideUpperBytes = 16<<20, 32<<20
+	qualified := budget.PlatformQualification{
+		ProtocolVersion: 1, Incarnation: plan.Incarnation, ReportID: "report", HoldUntilExplicitSettlement: true,
+		Identity:    resourceguard.Identity{VMUID: "original-vm", ComputeInstanceID: "compute", GuestBootID: "12345678-1234-1234-1234-123456789abc", CgroupDevice: 1, CgroupInode: 2, SystemCgroupDevice: 1, SystemCgroupInode: 3},
+		RunnerBirth: budget.ObjectRef{Name: "runner", UID: "original-birth"}, RootBootstrapSHA256: strings.Repeat("a", 64), RunnerIdentitySHA256: strings.Repeat("b", 64),
+		RunnerPodName: "runner", RunnerPodUID: "pod", NodeName: "worker", NodeUID: "original-node",
+	}
+	for i := range s.Targets {
+		intent := &s.Targets[i]
+		intent.VMMemoryBytes = dsgapi.Uint64(7+i) << 30
+		intent.HugePools = []resourceguard.HugePool{{PageSizeKB: 2048, Pages: dsgapi.Uint64(4 + i*31)}, {PageSizeKB: 1048576}}
+		limits, err := intent.GuestHugeCreationTarget(*original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		qualified.Targets = append(qualified.Targets, budget.QualifiedTarget{
+			VMMemoryBytes: intent.VMMemoryBytes, GuestUsableMemoryBytes: 6 << 30, Limits: limits,
+			SystemOutsidePGBytes: 20 << 20, TransitionBytes: 4 << 20, SafetyBytes: 8 << 20,
+		})
+	}
+	if err := plan.matchSupplyQualification(qualified); err != nil {
+		t.Fatal("original limits", qualified.Validate(), err)
+	}
+	// The signed usable floor and the partition inside the same Outside are measured after boot.
+	qualified.Targets[0].GuestUsableMemoryBytes--
+	qualified.Targets[0].SystemOutsidePGBytes++
+	qualified.Targets[0].SafetyBytes--
+	if err := plan.matchSupplyQualification(qualified); err != nil {
+		t.Fatal("valid independent measurement", err)
+	}
+	raw, err := json.Marshal(qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*budget.PlatformQualification){
+		"extra-target": func(q *budget.PlatformQualification) {
+			extra := q.Targets[1]
+			extra.VMMemoryBytes += 1 << 30
+			q.Targets = append(q.Targets, extra)
+		},
+		"absent-target": func(q *budget.PlatformQualification) { q.Targets = q.Targets[1:] },
+		"normal":        func(q *budget.PlatformQualification) { q.Targets[1].Limits.MemoryMaxBytes++ },
+		"two-MiB":       func(q *budget.PlatformQualification) { q.Targets[0].Limits.HugePools[0].Pages++ },
+		"one-GiB":       func(q *budget.PlatformQualification) { q.Targets[1].Limits.HugePools[1].Pages++ },
+		"omitted-hstate": func(q *budget.PlatformQualification) {
+			q.Targets[1].Limits.HugePools = q.Targets[1].Limits.HugePools[:1]
+		},
+		"pids":          func(q *budget.PlatformQualification) { q.Targets[0].Limits.PidsMaxTasks++ },
+		"address-space": func(q *budget.PlatformQualification) { q.Targets[0].Limits.AddressSpaceMaxBytes += 64 << 10 },
+		"system-limit":  func(q *budget.PlatformQualification) { q.Targets[0].Limits.SystemMemoryMaxBytes++ },
+		"outside-limit": func(q *budget.PlatformQualification) {
+			q.Targets[0].Limits.OutsideUpperBytes++
+			q.Targets[0].SafetyBytes++
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var changed budget.PlatformQualification
+			if err := json.Unmarshal(raw, &changed); err != nil {
+				t.Fatal(err)
+			}
+			change(&changed)
+			if err := changed.Validate(); err != nil {
+				t.Fatal("test requires an independently valid qualification", err)
+			}
+			if plan.matchSupplyQualification(changed) == nil {
+				t.Fatal("accepted a different creation release")
+			}
+		})
+	}
+	s.ProtocolVersion = 1
+	for i := range s.Targets {
+		s.Targets[i].HugePools = nil
+	}
+	qualified.Targets[0].Limits.HugePools[0].Pages++
+	if err := plan.matchSupplyQualification(qualified); err != nil {
+		t.Fatal("legacy supply without an explicit SKU pool", err)
 	}
 }
 func TestDSGASupplyCommonReleaseIsFrozenAndIdentitySpecific(t *testing.T) {

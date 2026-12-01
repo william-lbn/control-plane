@@ -196,6 +196,11 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 	if plan.VM.generic() && (plan.NativeBootstrapVersion.selected() != 3 || plan.VM.ResourceLimits.SystemMemoryMaxBytes == 0 || plan.VM.GenericGuest.validateNative(plan.PostgresVersion, plan.Budget) != nil) {
 		return errDSGACreationPlan
 	}
+	if plan.VM.GenericGuest.usesRuntime4() {
+		if err := plan.VM.validateResourceBudget(plan.Budget); err != nil {
+			return err
+		}
+	}
 	if plan.Storage != (dsgaStorageProfile{}) && plan.Storage.validate(plan.Namespace) != nil {
 		return errDSGACreationPlan
 	}

@@ -36,7 +36,7 @@ type dsgaSupplyLease struct {
 }
 
 func (p *dsgaSupplyProfile) validate() error {
-	if p == nil || p.ProtocolVersion != 1 || !dsgaPlanNamespace.MatchString(p.AgentNamespace) || !dsgaPlanNamespace.MatchString(p.AgentServiceAccount) || !dsgaPlanNamespace.MatchString(p.AgentDaemonSet) || p.AgentDumpPort == 0 || !strings.HasPrefix(p.PlatformNamespace, "neon-control-") || len(p.PlatformNamespace) > 63 || !dsgaPlanNamespace.MatchString(p.PlatformNamespace) ||
+	if p == nil || (p.ProtocolVersion != 1 && p.ProtocolVersion != 2) || !dsgaPlanNamespace.MatchString(p.AgentNamespace) || !dsgaPlanNamespace.MatchString(p.AgentServiceAccount) || !dsgaPlanNamespace.MatchString(p.AgentDaemonSet) || p.AgentDumpPort == 0 || !strings.HasPrefix(p.PlatformNamespace, "neon-control-") || len(p.PlatformNamespace) > 63 || !dsgaPlanNamespace.MatchString(p.PlatformNamespace) ||
 		!dsgaPinnedImage.MatchString(p.QualifierImage) || !dsgaPlanNamespace.MatchString(p.QualifierServiceAccount) || len(p.QualifierServiceAccount) > 63 ||
 		(p.AdapterServiceAccount != "" && p.AdapterServiceAccount != "neon-control-adapter") ||
 		dsgapi.ValidateID(p.NodeReadClusterRole, "node read role") != nil || !filepath.IsAbs(p.ResourceReadHostDirectory) || filepath.Clean(p.ResourceReadHostDirectory) != p.ResourceReadHostDirectory ||
@@ -52,7 +52,7 @@ func (p *dsgaSupplyProfile) validate() error {
 	}
 	var prev dsgapi.Uint64
 	for _, t := range p.Targets {
-		if t.VMMemoryBytes <= prev || t.NormalMemoryMaxBytes == 0 {
+		if t.VMMemoryBytes <= prev || t.NormalMemoryMaxBytes == 0 || (p.ProtocolVersion == 2) != (t.HugePools != nil) {
 			return errDSGACreationPlan
 		}
 		prev = t.VMMemoryBytes
@@ -71,6 +71,9 @@ func (p *dsgaSupplyProfile) clone() *dsgaSupplyProfile {
 	v := *p
 	v.HostLeases = slices.Clone(p.HostLeases)
 	v.Targets = slices.Clone(p.Targets)
+	for i := range v.Targets {
+		v.Targets[i].HugePools = slices.Clone(p.Targets[i].HugePools)
+	}
 	v.Automatic.Targets = slices.Clone(p.Automatic.Targets)
 	return &v
 }
