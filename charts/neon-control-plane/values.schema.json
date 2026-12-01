@@ -119,6 +119,11 @@
     "web": {
       "type": "object",
       "properties": {
+        "tlsSecret": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+        },
         "replicaCount": {
           "type": "integer",
           "minimum": 1

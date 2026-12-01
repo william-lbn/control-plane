@@ -1,6 +1,20 @@
 {{- if .Values.web.enabled -}}
 {{- $name := include "neonControl.name" . -}}
 {{- $config := .Files.Get "files/nginx.conf" -}}
+{{- $tls := .Values.web.tlsSecret -}}
+{{- $portName := ternary "https" "http" (not (empty $tls)) -}}
+{{- if $tls -}}
+{{- if .Values.ingress.enabled -}}
+{{- fail "Choose direct web TLS or the chart's HTTP Ingress backend" -}}
+{{- end -}}
+{{- if not .Values.api.cookieSecure -}}
+{{- fail "Direct web TLS requires api.cookieSecure for console sessions" -}}
+{{- end -}}
+{{- if ne (len (regexFindAll "listen 8080;" $config -1)) 1 -}}
+{{- fail "Direct web TLS requires exactly one web listener" -}}
+{{- end -}}
+{{- $config = replace "listen 8080;" "listen 8080 ssl;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_certificate /run/neon-web-tls/tls.crt;\n    ssl_certificate_key /run/neon-web-tls/tls.key;" $config -}}
+{{- end -}}
 {{- $gateway := include "neonControl.storageGatewayService" . -}}
 {{- if $gateway -}}
 {{- $config = replace "proxy_pass http://neon-control-api:8788; # storage-public-upstream" (printf "proxy_pass http://%s:8793; # storage-public-upstream" $gateway) $config -}}
@@ -66,23 +80,33 @@ spec:
       priorityClassName: {{ . | quote }}
       {{- end }}
       terminationGracePeriodSeconds: 30
-      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, seccompProfile: {type: RuntimeDefault}}
+      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101{{ if $tls }}, fsGroup: 101{{ end }}, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: web
           image: {{ required "web.image.reference is required" .Values.web.image.reference | quote }}
           imagePullPolicy: {{ .Values.web.image.pullPolicy }}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          ports: [{name: http, containerPort: 8080}]
+          ports: [{name: {{ $portName }}, containerPort: 8080}]
           resources: {{ toYaml .Values.web.resources | nindent 12 }}
           volumeMounts:
             - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
             - {name: temporary, mountPath: /tmp}
-          startupProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5, failureThreshold: 20}
-          readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 10}
-          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
+            {{- if $tls }}
+            - {name: web-tls, mountPath: /run/neon-web-tls, readOnly: true}
+            {{- end }}
+          startupProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}}, periodSeconds: 5, failureThreshold: 20}
+          readinessProbe: {httpGet: {path: /readyz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}}, periodSeconds: 15}
       volumes:
         - {name: config, configMap: {name: {{ $name }}-web}}
         - {name: temporary, emptyDir: {sizeLimit: 64Mi}}
+        {{- if $tls }}
+        - name: web-tls
+          secret:
+            secretName: {{ $tls | quote }}
+            defaultMode: 288 # 0440, readable by the web process group
+            items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -92,9 +116,9 @@ spec:
   type: {{ .Values.service.type }}
   selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: web}
   ports:
-    - name: http
+    - name: {{ $portName }}
       port: {{ .Values.service.port }}
-      targetPort: http
+      targetPort: {{ $portName }}
       {{- if eq .Values.service.type "NodePort" }}
       nodePort: {{ .Values.service.nodePort }}
       {{- end }}
