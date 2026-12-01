@@ -190,6 +190,9 @@ api:
 web:
   enabled: true
   replicaCount: 1
+  # Existing kubernetes.io/tls Secret for direct HTTPS on the Web Service.
+  # Rotate certificates by selecting a new versioned Secret.
+  tlsSecret: ''
   image: {reference: '', pullPolicy: IfNotPresent}
   resources:
     requests: {cpu: 50m, memory: 32Mi}
