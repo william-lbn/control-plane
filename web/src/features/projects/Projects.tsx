@@ -492,6 +492,7 @@ export function ProjectWorkspace({
 }
 
 const serviceLabels: Record<string, string> = {
+  realtime: 'Realtime',
   postgres: 'Lakebase Postgres',
   auth: 'Managed Better Auth',
   object_storage: 'Object Storage',
@@ -500,6 +501,7 @@ const serviceLabels: Record<string, string> = {
   data_api: 'Data API',
 };
 const serviceDescriptions: Record<string, string> = {
+  realtime: '此分支原时间线的实时订阅来源',
   postgres: '分支数据、角色、数据库与 Compute',
   auth: '分支内用户与会话，状态随数据库分支',
   object_storage: '写时复制的对象和桶',
@@ -527,11 +529,20 @@ function BranchDetail({
   const [services, setServices] = useState<BranchService[] | null>(null);
   const [showCreateEndpoint, setShowCreateEndpoint] = useState(false);
   useEffect(() => {
+    let current = true;
+    setServices(null);
     api<{ items: BranchService[] }>(
       `${projectPath(projectId)}/branches/${encodeURIComponent(branch.id)}/services`,
     )
-      .then((data) => setServices(data.items))
-      .catch(showError);
+      .then((data) => {
+        if (current) setServices(data.items);
+      })
+      .catch((error) => {
+        if (current) showError(error);
+      });
+    return () => {
+      current = false;
+    };
   }, [projectId, branch.id]);
   return (
     <>
@@ -643,17 +654,28 @@ function BranchDetail({
                                 ? 'provisioning'
                                 : 'unknown'
                       : service.observed_state,
+                    service.observed_state === 'configured' ? '已配置' : undefined,
                   )
                 ) : (
-                  <span className="tag">规划中</span>
+                  <span className="tag">
+                    {service.driver_enabled === false
+                      ? '站点驱动未就绪'
+                      : service.reason === 'branch_not_configured'
+                        ? '此分支未配置'
+                        : '未就绪'}
+                  </span>
                 )}
               </div>
               <h3>{serviceLabels[service.service_kind] || service.service_kind}</h3>
               <p>{serviceDescriptions[service.service_kind] || ''}</p>
               <small>
-                {service.enabled
-                  ? `${service.driver_version || '驱动未标记'} · ${endpoints.length} Compute`
-                  : '当前开源部署尚未提供可验收 Driver'}
+                {service.registered_resources != null
+                  ? `已登记 ${service.registered_resources} 个${service.service_kind === 'functions' ? '函数' : '实时来源'}`
+                  : service.enabled
+                    ? `${service.driver_version || '驱动未标记'} · ${endpoints.length} Compute`
+                    : service.observed_state === 'disabled'
+                      ? '分支服务已停用'
+                      : stateLabel(service.observed_state)}
               </small>
             </section>
           ))

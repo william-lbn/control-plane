@@ -100,6 +100,52 @@ func TestTenantAuthorizationIntegration(t *testing.T) {
 		}
 		return value
 	}
+	t.Run("branch services read original site and registered resources", func(t *testing.T) {
+		path := "/api/v1/projects/prj_a/branches/br_a/services"
+		read := func() map[string]map[string]any {
+			payload := request(t, "bob", "GET", path, "", "", 200)
+			if payload["branch_id"] != "br_a" {
+				t.Fatal("wrong branch")
+			}
+			result := map[string]map[string]any{}
+			for _, raw := range payload["items"].([]any) {
+				row := raw.(map[string]any)
+				result[row["service_kind"].(string)] = row
+			}
+			return result
+		}
+		services := read()
+		for _, kind := range []string{"auth", "data_api", "object_storage", "functions", "realtime"} {
+			if services[kind]["driver_enabled"] != false || services[kind]["enabled"] != false || services[kind]["reason"] != "site_driver_unavailable" {
+				t.Fatal("unexpected site state", kind, services[kind])
+			}
+		}
+		exec(t, `INSERT INTO branches(id,project_id,name,timeline_id,state,created_at) VALUES('br_c3_elsewhere','prj_b','c3','c3-other-timeline','ready',now())`)
+		exec(t, `INSERT INTO realtime_sources(id,project_id,branch_id,timeline_id,database_name,system_id,pg_timeline,slot_name,publication,relations,confirmed_lsn,retain_commits)
+			VALUES('rts_000000000000000000000001','prj_b','br_c3_elsewhere','c3-other-timeline','db','1',1,'scope','scope','[]','0/10',10)`)
+		exec(t, `INSERT INTO function_definitions(id,org_id,project_id,branch_id,endpoint_id,slug,database_name,sql_schema,sql_role,state)
+			VALUES('fnc_0000000000000001','org_a','prj_a','br_a','ep_a','orders','db','orders','fn_0000000000000001','provisioning')`)
+		t.Cleanup(func() {
+			s.functions, s.realtime = nil, nil
+			exec(t, "DELETE FROM function_definitions WHERE id='fnc_0000000000000001'")
+			exec(t, "DELETE FROM realtime_sources WHERE id='rts_000000000000000000000001'")
+			exec(t, "DELETE FROM branches WHERE id='br_c3_elsewhere'")
+		})
+		closed := read()["functions"]
+		if closed["registered_resources"] != float64(1) || closed["enabled"] != false {
+			t.Fatal("registered function with closed site", closed)
+		}
+		s.functions, s.realtime = &functionsPlatform{}, &realtimeRuntime{}
+		services = read()
+		fn, rt := services["functions"], services["realtime"]
+		if fn["enabled"] != true || fn["observed_state"] != "configured" || fn["registered_resources"] != float64(1) || fn["public_endpoint"] != nil {
+			t.Fatal("function metadata read", fn)
+		}
+		if rt["driver_enabled"] != true || rt["enabled"] != false || rt["registered_resources"] != float64(0) || rt["reason"] != "branch_not_configured" {
+			t.Fatal("another branch's source visible", rt)
+		}
+		request(t, "dave", "GET", path, "", "", 404)
+	})
 	t.Run("endpoint service probe uses current project access", func(t *testing.T) {
 		// Use the same configuration parser as the serving process.
 		s.serviceProbePolicy, err = parseServiceProbePolicy("300")
