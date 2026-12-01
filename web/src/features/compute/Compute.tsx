@@ -5,6 +5,8 @@ import { fmt, stateLabel, status, PageHeading } from '../../shared/ui';
 import { useEndpointSelection } from '../../shared/useEndpointSelection';
 import { newRequestKey } from '../../shared/requestKey';
 import { DeleteEndpoint } from './DeleteEndpoint';
+import { availableLifecycleAction, runComputeLifecycle } from './lifecycleRequest';
+import type { ComputeLifecycleIntent } from './lifecycleRequest';
 
 export function Compute({
   projectId,
@@ -30,10 +32,19 @@ export function Compute({
   const [scaleToZero, setScaleToZero] = useState(false);
   const [idleTimeout, setIdleTimeout] = useState(300);
   const [busy, setBusy] = useState(false);
-  const suspendRequests = useRef(
-    new Map<string, { version: number; key: string; operationId?: string }>(),
-  );
+  const lifecycleController = useRef<AbortController | null>(null);
+  const lifecycleRequests = useRef(new Map<string, ComputeLifecycleIntent>());
+  const [lifecycleObservation, setLifecycleObservation] = useState<{
+    scope: string;
+    operation: Operation;
+  }>();
+  const lifecycleScope = endpoint ? JSON.stringify([projectId, endpoint.id]) : '';
+  const pendingLifecycle = lifecycleRequests.current.get(lifecycleScope);
+  const lifecycleAction = pendingLifecycle?.action ?? availableLifecycleAction(endpoint);
+  const observedLifecycle =
+    lifecycleObservation?.scope === lifecycleScope ? lifecycleObservation.operation : undefined;
   const [deleting, setDeleting] = useState<Endpoint | null>(null);
+  useEffect(() => () => lifecycleController.current?.abort(), []);
   useEffect(() => {
     if (!endpoint) return;
     setMinCPU(endpoint.min_cpu_milli || 1000);
@@ -78,7 +89,7 @@ export function Compute({
     }
   }
   async function saveLifecycle() {
-    if (!endpoint) return;
+    if (!endpoint || endpoint.state !== 'active') return;
     setBusy(true);
     try {
       await api(endpointPath(projectId, endpoint.id) + '/lifecycle', {
@@ -93,56 +104,57 @@ export function Compute({
       setBusy(false);
     }
   }
-  async function suspend() {
-    if (!endpoint || busy) return;
-    const { id, version } = endpoint;
+  async function changeLifecycle() {
+    if (!endpoint || !lifecycleAction || busy || readOnly || lifecycleController.current) return;
+    const controller = new AbortController();
+    lifecycleController.current = controller;
+    const target = endpointPath(projectId, endpoint.id);
+    const action = lifecycleAction;
     setBusy(true);
     try {
-      let intent = suspendRequests.current.get(id);
+      let intent = lifecycleRequests.current.get(lifecycleScope);
       if (!intent) {
-        // 暂停请求的版本与请求号一起冻结。响应中断时仍查询原操作。
-        intent = { version, key: newRequestKey() };
-        suspendRequests.current.set(id, intent);
+        intent = {
+          projectId,
+          endpointId: endpoint.id,
+          action,
+          version: endpoint.version,
+          key: newRequestKey(),
+        };
+        lifecycleRequests.current.set(lifecycleScope, intent);
       }
-      if (!intent.operationId) {
+      const final = await runComputeLifecycle({
+        intent,
+        signal: controller.signal,
+        submit: (headers, signal) =>
+          api(`${target}/${action}`, { method: 'POST', headers, signal }),
+        read: (id, signal) =>
+          api(`${projectPath(projectId)}/operations/${encodeURIComponent(id)}`, { signal }),
+        onValue: (operation) => setLifecycleObservation({ scope: lifecycleScope, operation }),
+      });
+      if (!final) throw new Error('等待操作结果超时，可以继续查询原操作。');
+      if (final.state !== 'succeeded') {
+        const message = final.state === 'cancelled' ? '操作已取消' : '操作失败';
+        throw new Error(final.error_message || `${message}，请查看操作记录。`);
+      }
+      await onChanged();
+      lifecycleRequests.current.delete(lifecycleScope);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const intent = lifecycleRequests.current.get(lifecycleScope);
+      if (error instanceof ApiError && error.status === 412 && intent && !intent.operationId) {
+        lifecycleRequests.current.delete(lifecycleScope);
         try {
-          const accepted = await api<{ operation: Operation }>(
-            endpointPath(projectId, id) + '/suspend',
-            {
-              method: 'POST',
-              headers: {
-                'Idempotency-Key': intent.key,
-                'If-Match': `"${intent.version}"`,
-              },
-            },
-          );
-          intent.operationId = accepted.operation.id;
-        } catch (error) {
-          if (error instanceof ApiError && error.status === 412) {
-            suspendRequests.current.delete(id);
-            await onChanged();
-          }
-          throw error;
-        }
-      }
-      for (let i = 0; i < 130; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        const op = await api<Operation>(
-          `${projectPath(projectId)}/operations/${intent.operationId}`,
-        );
-        if (op.state === 'succeeded') {
           await onChanged();
-          suspendRequests.current.delete(id);
+        } catch (refreshError) {
+          showError(refreshError);
           return;
         }
-        if (op.state === 'failed' || op.state === 'cancelled')
-          throw new Error(`${op.error_code}: ${op.error_message}`);
       }
-      throw new Error('缩零操作仍在运行，请查看操作记录');
-    } catch (e) {
-      showError(e);
+      showError(error);
     } finally {
-      setBusy(false);
+      lifecycleController.current = null;
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
   return (
@@ -333,18 +345,35 @@ export function Compute({
                 <p>按真实会话与监控采样判定空闲；连接栅栏和多副本 HA 尚未完成生产验收。</p>
                 <button
                   className="button"
-                  disabled={readOnly || busy || idleTimeout < 60 || idleTimeout > 3600}
+                  disabled={
+                    readOnly ||
+                    busy ||
+                    endpoint.state !== 'active' ||
+                    idleTimeout < 60 ||
+                    idleTimeout > 3600
+                  }
                   onClick={saveLifecycle}
                 >
                   保存生命周期策略
                 </button>
-                <button
-                  className="button"
-                  disabled={readOnly || busy || endpoint.observed_state !== 'active'}
-                  onClick={suspend}
-                >
-                  现在缩到 0
-                </button>
+                {lifecycleAction && (
+                  <button className="button" disabled={readOnly || busy} onClick={changeLifecycle}>
+                    {pendingLifecycle
+                      ? pendingLifecycle.operationId
+                        ? '继续查询原操作'
+                        : '确认原请求'
+                      : lifecycleAction === 'suspend'
+                        ? '现在缩到 0'
+                        : '唤醒 Compute'}
+                  </button>
+                )}
+                {lifecycleAction === 'resume' && <p>唤醒后沿用此 Endpoint 的连接地址。</p>}
+                {pendingLifecycle?.operationId && (
+                  <p aria-live="polite">
+                    <code>{pendingLifecycle.operationId}</code>{' '}
+                    {observedLifecycle ? status(observedLifecycle.state) : '已受理'}
+                  </p>
+                )}
               </div>
             </section>
           </div>
