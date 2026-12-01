@@ -116,6 +116,49 @@ func TestDataAPINativeWorkloadIsolation(t *testing.T) {
 	}
 }
 
+func TestDataAPIWriterTLS(t *testing.T) {
+	p := dataAPITestPayload(t)
+	s := &server{proxyHost: "writer.example.test", proxyPort: "5432"}
+	t.Setenv("NEON_DATA_API_VERIFY_WRITER_TLS", "true")
+	t.Setenv("NEON_PG_TLS_MODE", "verify-full")
+	t.Setenv("NEON_PG_HOSTADDR", "192.0.2.5")
+	t.Setenv("NEON_DATA_API_WRITER_CA_SECRET", "original-proxy-public-ca")
+	u, err := s.dataAPIWriterURL(p, "disposable")
+	if err != nil || u.Hostname() != s.proxyHost || u.Query().Get("sslmode") != "verify-full" ||
+		u.Query().Get("sslrootcert") != dataAPIWriterCA || u.Query().Get("hostaddr") != "192.0.2.5" ||
+		u.Query().Get("options") != "endpoint="+selector(p.EndpointID) {
+		t.Fatal("Writer identity, CA, route or endpoint selector differs")
+	}
+	d, err := dataAPIDeployment(p, "neon", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := nested(d, "spec", "template", "spec").(map[string]any)
+	containers := pod["containers"].([]any)
+	gateway, _ := json.Marshal(containers[0])
+	sql, _ := json.Marshal(containers[1])
+	volumes, _ := json.Marshal(pod["volumes"])
+	if bytes.Contains(gateway, []byte("writer-ca")) || !bytes.Contains(sql, []byte("/run/data-api-writer-ca")) ||
+		!bytes.Contains(volumes, []byte(`"secretName":"original-proxy-public-ca"`)) ||
+		!bytes.Contains(volumes, []byte(`"items":[{"key":"ca.crt","path":"ca.crt"}]`)) {
+		t.Fatal("PostgREST requires a scoped public CA projection")
+	}
+	t.Setenv("NEON_PG_HOSTADDR", "other.example.test")
+	if _, err := s.dataAPIWriterURL(p, "disposable"); err == nil {
+		t.Fatal("invalid route address accepted")
+	}
+	t.Setenv("NEON_PG_HOSTADDR", "")
+	t.Setenv("NEON_DATA_API_WRITER_CA_SECRET", "")
+	if _, err := s.dataAPIWriterURL(p, "disposable"); err == nil {
+		t.Fatal("missing CA accepted")
+	}
+	t.Setenv("NEON_DATA_API_VERIFY_WRITER_TLS", "")
+	u, err = s.dataAPIWriterURL(p, "disposable")
+	if err != nil || u.Query().Get("sslmode") != "require" || u.Query().Has("sslrootcert") {
+		t.Fatal("explicit laboratory transport changed")
+	}
+}
+
 func TestDataAPIRuntimePlacement(t *testing.T) {
 	p := dataAPITestPayload(t)
 	const env = "NEON_DATA_API_RUNTIME_HOSTNAMES"

@@ -12,6 +12,18 @@ The Driver is disabled by default. The first transport profile requires
 an explicit development exception, not a production qualification. Each branch
 uses one two-container Deployment; idle Compute can suspend independently.
 
+Set `dataAPI.verifyWriterTLS=true` to verify the PostgREST connection to the
+branch Writer. Set `api.pgTLSMode=verify-full`, `api.proxyHost` to the SQL
+Proxy's certificate name, and `api.pgCASecret` to the site-managed root CA
+Secret with a `ca.crt` key in the release namespace. Each PostgREST container
+reads only that public certificate. The branch credential generation retains
+its own password, endpoint selector and delegated role. A site using a fixed
+Proxy address can preserve the certificate name with the operator-provided
+`NEON_PG_HOSTADDR`. Trust changes on an existing active branch require a
+normal disable and re-enable to issue and verify a new immutable generation.
+The public Console listener, control relay to the branch gateway, and in-Pod
+loopback to PostgREST each have their own transport configuration.
+
 ## 2. Architecture
 
 ```mermaid

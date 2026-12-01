@@ -201,6 +201,9 @@
         "labHTTP": {
           "type": "boolean"
         },
+        "verifyWriterTLS": {
+          "type": "boolean"
+        },
         "gatewayImage": {
           "type": "string"
         },

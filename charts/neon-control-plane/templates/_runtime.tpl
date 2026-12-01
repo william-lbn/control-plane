@@ -110,6 +110,13 @@
 {{- fail "Data API native Driver v1 requires explicit dataAPI.labHTTP; trusted TLS has not passed" }}
 {{- end }}
 - {name: NEON_DATA_API_ENABLED, value: 'true'}
+{{- if .Values.dataAPI.verifyWriterTLS }}
+{{- if ne .Values.api.pgTLSMode "verify-full" }}
+{{- fail "Data API Writer verification requires api.pgTLSMode=verify-full" }}
+{{- end }}
+- {name: NEON_DATA_API_VERIFY_WRITER_TLS, value: 'true'}
+- {name: NEON_DATA_API_WRITER_CA_SECRET, value: {{ required "Data API Writer verification requires api.pgCASecret" .Values.api.pgCASecret | quote }}}
+{{- end }}
 - {name: NEON_DATA_API_LAB_HTTP, value: 'true'}
 - {name: NEON_DATA_API_GATEWAY_IMAGE, value: {{ .Values.dataAPI.gatewayImage | quote }}}
 - {name: NEON_DATA_API_POSTGREST_IMAGE, value: {{ .Values.dataAPI.postgrestImage | quote }}}
