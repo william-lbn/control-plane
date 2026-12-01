@@ -125,6 +125,7 @@ func (s *server) sample(parent context.Context, endpoint record) error {
 	var dsgaVMUID *string
 	var pgStartedAt *time.Time
 	var pgSessions *int64
+	var probeStage *string
 	managedDSGA := endpoint["dsga"] == true
 	if managedDSGA && stringVal(runtime["workload_uid"]) != "" {
 		uid := stringVal(runtime["workload_uid"])
@@ -149,7 +150,9 @@ func (s *server) sample(parent context.Context, endpoint record) error {
 		}
 	}
 	if managedDSGA && state == "active" {
-		result, boot, sessions, err := s.sampleDSGAStats(ctx, endpoint, dsgaVMUID)
+		stage := "source_unavailable"
+		result, boot, sessions, err := s.sampleDSGAStats(ctx, endpoint, dsgaVMUID, &stage)
+		probeStage = &stage
 		if err != nil {
 			errorsBySource["postgres"] = "dsga_observation_unavailable"
 		} else {
@@ -180,6 +183,10 @@ func (s *server) sample(parent context.Context, endpoint record) error {
 		}
 	} else if endpoint["source"] == "managed" {
 		errorsBySource["postgres"] = "compute_not_running"
+		if managedDSGA {
+			stage := "not_attempted"
+			probeStage = &stage
+		}
 	} else {
 		errorsBySource["postgres"] = "probe_unavailable"
 	}
@@ -190,16 +197,16 @@ func (s *server) sample(parent context.Context, endpoint record) error {
 	_, err := s.db.Exec(ctx, `INSERT INTO metric_samples(endpoint_id,sampled_at,observed_state,
         cpu_allocated_milli,cpu_used_milli,memory_allocated_mib,memory_used_mib,
         connections,active_connections,idle_connections,database_size_bytes,deadlocks_total,
-        rows_inserted_total,rows_updated_total,rows_deleted_total,errors,dsga_vm_uid,dsga_pg_started_at,dsga_pg_sessions)
-        VALUES($1,now(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-		endpoint["id"], state, values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8], values[9], values[10], values[11], string(errs), dsgaVMUID, pgStartedAt, pgSessions)
+        rows_inserted_total,rows_updated_total,rows_deleted_total,errors,dsga_vm_uid,dsga_pg_started_at,dsga_pg_sessions,dsga_probe_stage)
+        VALUES($1,now(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+		endpoint["id"], state, values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8], values[9], values[10], values[11], string(errs), dsgaVMUID, pgStartedAt, pgSessions, probeStage)
 	if err != nil {
 		return fmt.Errorf("metric insert: %w", err)
 	}
 	return nil
 }
 
-func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *string) ([]any, time.Time, int64, error) {
+func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *string, stage *string) ([]any, time.Time, int64, error) {
 	e, err := s.dsgaEndpointRuntime(ctx, stringVal(endpoint["project_id"]), stringVal(endpoint["id"]))
 	if err != nil {
 		return nil, time.Time{}, 0, err
@@ -222,7 +229,11 @@ func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *stri
 	}
 	result, err := runSQL(ctx, s.proxyHost, s.proxyPort, "control_probe", password,
 		dsgaApplicationDatabase, selector(e.Payload.EndpointID), dsgaStatisticsSQL)
-	if err != nil || len(result.Rows) != 1 || len(result.Rows[0]) != 12 {
+	if err != nil {
+		*stage = serviceProbeFailure(err)
+		return nil, time.Time{}, 0, errDSGAInitializationPending
+	}
+	if len(result.Rows) != 1 || len(result.Rows[0]) != 12 {
 		return nil, time.Time{}, 0, errDSGAInitializationPending
 	}
 	row := result.Rows[0]
@@ -235,6 +246,12 @@ func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *stri
 	_, latest, _, _, err := s.readDSGABoundSelection(ctx, e)
 	if err != nil || vm.UID != latest.UID || vm.Status.PodName != latest.Status.PodName {
 		return nil, time.Time{}, 0, errDSGACreationIdentity
+	}
+	*stage = "sql_bound"
+	if result.transport == "verified_tls" {
+		*stage = "sql_bound_verified_tls"
+	} else if result.transport == "tls" {
+		*stage = "sql_bound_tls"
 	}
 	return row[:8], boot, sessions, nil
 }

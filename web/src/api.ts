@@ -158,6 +158,19 @@ export type MetricHistory = {
   latest_age_seconds: number | null;
   fresh: boolean;
   sources: Record<string, string>;
+  service_probe?: {
+    source: string;
+    query_cutoff: string;
+    latest_sample_at: string | null;
+    last_bound_sql_at: string | null;
+    sample_count: number;
+    bound_sql_count: number;
+    freshness: 'fresh' | 'stale' | 'no_sample';
+    latest_stage: string;
+    tls_state: string;
+    sql_state: string;
+    public_client_state: 'not_collected';
+  };
   items: Metric[];
 };
 export type ConnectionInfo = {

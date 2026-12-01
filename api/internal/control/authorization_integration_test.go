@@ -100,6 +100,27 @@ func TestTenantAuthorizationIntegration(t *testing.T) {
 		}
 		return value
 	}
+	t.Run("endpoint service probe uses current project access", func(t *testing.T) {
+		path := "/api/v1/projects/prj_a/endpoints/ep_a/metrics?period=15m"
+		read := func(actor string) map[string]any {
+			return request(t, actor, "GET", path, "", "", 200)["service_probe"].(map[string]any)
+		}
+		if view := read("bob"); view["freshness"] != "no_sample" || view["latest_sample_at"] != nil {
+			t.Fatalf("empty source: %v", view)
+		}
+		exec(t, `INSERT INTO metric_samples(endpoint_id,sampled_at,observed_state,connections,dsga_vm_uid,dsga_pg_started_at,dsga_pg_sessions)
+			VALUES('ep_a', now()-interval '2 minutes','active',0,'original-vm',now()-interval '1 hour',0)`)
+		exec(t, `INSERT INTO metric_samples(endpoint_id,sampled_at,observed_state,dsga_probe_stage)
+			VALUES('ep_a',now()-interval '1 second','active','tls_rejected')`)
+		request(t, "dave", "GET", path, "", "", 404)
+		request(t, "alice", "PUT", "/api/v1/projects/prj_a/permissions/carol", `{"role":"viewer"}`, "", 200)
+		view := read("carol")
+		if view["sample_count"] != float64(2) || view["bound_sql_count"] != float64(1) || view["tls_state"] != "verification_failed" || view["sql_state"] != "not_reached" || view["public_client_state"] != "not_collected" {
+			t.Fatalf("original endpoint: %v", view)
+		}
+		request(t, "alice", "DELETE", "/api/v1/projects/prj_a/permissions/carol", "", "", 200)
+		request(t, "carol", "GET", path, "", "", 404)
+	})
 	t.Run("global owner has no cross organization bypass", func(t *testing.T) {
 		request(t, "alice", "GET", "/api/v1/projects/prj_b", "", "", 404)
 		request(t, "alice", "GET", "/api/v1/organizations/org_b/projects", "", "", 404)
