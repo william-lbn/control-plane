@@ -101,6 +101,75 @@ Application entry: `/data/v1/{branch}/{table}` supports GET/HEAD/POST/PATCH/DELE
 and OPTIONS, PostgREST filters and bounded request bodies. It ignores Console
 cookies. RPC and unsafe relations are outside this increment's acceptance.
 
+### Original branch order acceptance
+
+The existing Managed Auth Playwright entry also accepts an original organization,
+project, branch, SQL timeline, writer and application identity. It can inspect a
+retained site before those services are enabled. Run from the Linux `web`
+directory using the site's trusted HTTPS origin and normal Playwright installation.
+
+```sh
+export NEON_E2E_BASE_URL=https://console.example.internal
+export NEON_C3_ORDER_FIXTURE=/private/original-order.json
+NEON_C3_ORDER_MODE=observe ./node_modules/.bin/playwright test e2e/managed-auth.spec.ts -g 'C3 retained order'
+```
+
+Use the site's original values for the following private fixture. The two state
+files are Playwright storage states from an authorized Console reader and a
+separate ordinary Managed Auth application session, respectively. The state
+files and fixture belong outside the source and evidence directories.
+
+```json
+{
+  "origin":"https://console.example.internal",
+  "org_id":"ORIGINAL_ORGANIZATION","project_id":"ORIGINAL_PROJECT",
+  "branch_id":"ORIGINAL_BRANCH","timeline_id":"ORIGINAL_TIMELINE",
+  "writer_id":"ORIGINAL_WRITER","subject":"ORIGINAL_APPLICATION_USER",
+  "order_id":"ORIGINAL_ORDER_ID","sku":"book","quantity":2,"schema":"c3_orders",
+  "console_state":"/private/console-reader.json","app_state":"/private/application-user.json"
+}
+```
+
+`observe` reads the current project, branch, writer, Auth, Data API, Storage/S3,
+Functions and Realtime configuration. Only the origin, original organization,
+project, branch, timeline, writer and Console reader state are required for this mode.
+`create` needs the original Managed Auth and Data API active on the same writer,
+with the Managed Auth issuer and branch audience. The database owner prepares
+an application schema with a table named `orders` before enabling the Data API.
+Follow the ordinary grants in section 4 for this schema and table. The following
+table example assumes the approved dedicated schema is `c3_orders`.
+
+```sql
+CREATE TABLE c3_orders.orders (
+  id text PRIMARY KEY, owner_id text NOT NULL, sku text NOT NULL,
+  quantity integer NOT NULL CHECK (quantity > 0), payload_sha256 text NOT NULL
+);
+ALTER TABLE c3_orders.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE c3_orders.orders FORCE ROW LEVEL SECURITY;
+CREATE POLICY own_orders ON c3_orders.orders
+  USING (owner_id = current_setting('request.jwt.claims', true)::jsonb->>'sub')
+  WITH CHECK (owner_id = current_setting('request.jwt.claims', true)::jsonb->>'sub');
+```
+
+With those prerequisites met, run the same command with `NEON_C3_ORDER_MODE=create`.
+The ordinary user's branch token writes one original order and reads its recorded
+fields back. The primary key and a fresh filtered GET let an interrupted caller
+reconcile the same order. `NEON_C3_ORDER_MODE=readback` performs only reads.
+Both modes match the original subject, organization, timeline, order contents
+and checksum. Keep the same fixture and specify separate `NEON_E2E_ARTIFACTS`
+directories when retaining multiple attempts.
+
+`retained-order.json` records the scope, the subject hash and observed service
+configuration. Each application read and submission gets its own UTC interval,
+HTTP status and client request ID. A confirmed request ID appears only when
+returned by the service. The order checksum links attempts without retaining
+its SKU, quantity, application token or connection string. Worker probe samples
+are tracked separately. The order readback covers the Auth/Data API segment. Storage
+needs a scoped capability or S3 application credentials, Functions needs an
+approved deployed handler and Realtime needs a registered source, query and
+subscription credential. Their business effects, user-level authorization,
+quota, reconnect and revocation need their own correlated evidence.
+
 Console Explorer uses POST `.../data-api/request`, a session/CSRF-protected
 Editor action. Its body contains method, table, application_token and optional
 JSON body; the server forwards only the application JWT to the actual relay,

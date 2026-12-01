@@ -11680,7 +11680,8 @@
                               "object_storage",
                               "functions",
                               "ai_gateway",
-                              "data_api"
+                              "data_api",
+                              "realtime"
                             ]
                           },
                           "desired_state": {
@@ -11701,6 +11702,8 @@
                               "null"
                             ]
                           },
+                          "driver_enabled": {"type": "boolean", "description": "Current site driver configuration."},
+                          "registered_resources": {"type": "integer", "minimum": 0, "description": "Registered Functions or current-timeline Realtime sources on this branch. This is not a traffic or health observation."},
                           "enabled": {
                             "type": "boolean"
                           },

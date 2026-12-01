@@ -39,6 +39,8 @@ export type Branch = {
   created_at: string;
 };
 export type BranchService = {
+  driver_enabled?: boolean;
+  registered_resources?: number;
   service_kind: string;
   desired_state: string;
   observed_state: string;

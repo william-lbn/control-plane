@@ -523,7 +523,10 @@ func (s *server) branch(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, item)
 }
 func (s *server) branchServices(w http.ResponseWriter, r *http.Request) {
-	branch, err := s.one(r.Context(), "SELECT id,state FROM branches WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL", r.PathValue("project"), r.PathValue("branch"))
+	branch, err := s.one(r.Context(), `SELECT b.id,b.state,
+		(SELECT count(*) FROM function_definitions f WHERE f.project_id=b.project_id AND f.branch_id=b.id AND f.state<>'deleted') AS functions,
+		(SELECT count(*) FROM realtime_sources s WHERE s.project_id=b.project_id AND s.branch_id=b.id AND s.timeline_id=b.timeline_id AND s.retired_at IS NULL) AS realtime
+		FROM branches b WHERE b.project_id=$1 AND b.id=$2 AND b.deleted_at IS NULL`, r.PathValue("project"), r.PathValue("branch"))
 	if err != nil {
 		if isNoRows(err) {
 			fail(w, r, 404, "not_found", "Branch not found")
@@ -543,25 +546,41 @@ func (s *server) branchServices(w http.ResponseWriter, r *http.Request) {
 		byKind[stringVal(row["service_kind"])] = row
 	}
 	items := []record{}
-	for _, kind := range []string{"postgres", "auth", "object_storage", "functions", "ai_gateway", "data_api"} {
+	drivers := map[string]bool{"postgres": true, "auth": managedAuthEnabled(), "object_storage": s.storage != nil,
+		"functions": s.functions != nil, "ai_gateway": s.aiEnabled(), "data_api": dataAPIEnabled(), "realtime": s.realtime != nil}
+	for _, kind := range []string{"postgres", "auth", "object_storage", "functions", "ai_gateway", "data_api", "realtime"} {
 		// Approved inference routes do not allocate a per-branch Compute. Report
 		// configuration separately from upstream health, instead of the legacy
 		// "driver_not_implemented" placeholder after a real gateway is installed.
-		if kind == "ai_gateway" && s.aiEnabled() && branch["state"] == "ready" {
-			items = append(items, record{"service_kind": kind, "desired_state": "active", "observed_state": "configured", "enabled": true, "reason": "approved_routes_text_chat_preview", "public_endpoint": "/ai/v1/" + stringVal(branch["id"]) + "/v1", "driver_version": "go-ai-text-chat-v1"})
+		if kind == "ai_gateway" && drivers[kind] && branch["state"] == "ready" {
+			items = append(items, record{"service_kind": kind, "desired_state": "active", "observed_state": "configured", "enabled": true, "driver_enabled": true, "reason": "approved_routes_text_chat_preview", "public_endpoint": "/ai/v1/" + stringVal(branch["id"]) + "/v1", "driver_version": "go-ai-text-chat-v1"})
 			continue
 		}
-		if item, ok := byKind[kind]; ok {
-			item["enabled"] = (kind == "postgres" || kind == "data_api" && dataAPIEnabled() || kind == "auth" && managedAuthEnabled() || kind == "object_storage" && s.storage != nil) && item["observed_state"] == "active"
-			item["reason"] = ""
-			if item["enabled"] != true {
-				item["reason"] = "not_ready_or_driver_not_implemented"
-			}
-			items = append(items, item)
-		} else {
-			items = append(items, record{"service_kind": kind, "desired_state": "disabled", "observed_state": "disabled",
-				"enabled": false, "reason": "driver_not_implemented", "public_endpoint": nil, "driver_version": nil})
+		item := byKind[kind]
+		if item == nil {
+			item = record{"service_kind": kind, "desired_state": "disabled", "observed_state": "disabled", "public_endpoint": nil, "driver_version": nil}
 		}
+		ready := item["observed_state"] == "active"
+		// Functions and Realtime maintain their own scoped registries. A row
+		// identifies configuration only; invocation and subscription need separate observations.
+		if kind == "functions" || kind == "realtime" {
+			count := branch[kind].(int64)
+			item["registered_resources"] = count
+			if count > 0 {
+				item["desired_state"], item["observed_state"] = "active", "configured"
+			}
+			ready = count > 0 && branch["state"] == "ready"
+		}
+		item["driver_enabled"], item["enabled"], item["reason"] = drivers[kind], drivers[kind] && ready, ""
+		switch {
+		case !drivers[kind]:
+			item["reason"] = "site_driver_unavailable"
+		case item["observed_state"] == "disabled":
+			item["reason"] = "branch_not_configured"
+		case !ready:
+			item["reason"] = "branch_not_ready"
+		}
+		items = append(items, item)
 	}
 	jsonResponse(w, 200, map[string]any{"branch_id": branch["id"], "items": items})
 }

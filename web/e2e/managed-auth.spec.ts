@@ -1,9 +1,214 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import assert from 'node:assert/strict';
+import {
+  branchScope,
+  orderScope,
+  originalOrder,
+  verifyOrder,
+  type OrderFixture,
+} from './retained-order';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 // All product creation/configuration starts in the actual React Console.
+test('C3 retained order on the original authorized branch', async ({
+  playwright,
+  baseURL,
+}, testInfo) => {
+  const file = process.env.NEON_C3_ORDER_FIXTURE;
+  test.skip(!file, 'Original site and branch fixture required');
+  const fixture: OrderFixture = JSON.parse(await readFile(file!, 'utf8'));
+  const scope = branchScope(fixture);
+  const mode = process.env.NEON_C3_ORDER_MODE ?? 'observe';
+  assert(
+    ['observe', 'create', 'readback'].includes(mode) && baseURL === fixture.origin,
+    'Expected original HTTPS origin and explicit supported mode',
+  );
+  const events: Record<string, unknown>[] = [];
+  const report: Record<string, unknown> = {
+    scope,
+    mode,
+    result: 'incomplete',
+    overall_c3: 'not_verified',
+    source: 'managed_auth_application_data_api',
+    started_at: new Date().toISOString(),
+    events,
+  };
+  const receipt = testInfo.outputPath('retained-order.json');
+  async function save() {
+    await mkdir(path.dirname(receipt), { recursive: true });
+    await writeFile(receipt + '.pending', JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+    await rename(receipt + '.pending', receipt);
+  }
+  const contexts: APIRequestContext[] = [];
+  async function client(storageState?: string) {
+    const c = await playwright.request.newContext({ baseURL: fixture.origin, storageState });
+    contexts.push(c);
+    return c;
+  }
+  async function read(c: APIRequestContext, url: string, headers?: Record<string, string>) {
+    let response;
+    try {
+      response = await c.get(url, { headers, maxRedirects: 0, timeout: 90000 });
+    } catch {
+      throw Error('Product read did not return a response');
+    }
+    assert(
+      response.status() === 200,
+      `Product read ${url.split('?')[0]} returned ${response.status()}`,
+    );
+    return response.json();
+  }
+  try {
+    const operator = await client(fixture.console_state);
+    const proj = '/api/v1/projects/' + scope.project_id;
+    const branch = proj + '/branches/' + scope.branch_id;
+    const project = await read(operator, proj),
+      original = await read(operator, branch),
+      writer = await read(operator, proj + '/endpoints/' + scope.writer_id);
+    assert(
+      project.id === scope.project_id &&
+        project.org_id === scope.org_id &&
+        original.id === scope.branch_id &&
+        original.project_id === project.id &&
+        original.timeline_id === fixture.timeline_id &&
+        writer.id === scope.writer_id &&
+        writer.branch_id === original.id &&
+        writer.project_id === project.id &&
+        writer.endpoint_type === 'read_write',
+      'Current scope differs from the original organization, branch timeline or writer',
+    );
+    const auth = await read(operator, branch + '/auth'),
+      data = await read(operator, branch + '/data-api'),
+      storage = await read(operator, branch + '/storage');
+    const functions = await read(operator, branch + '/functions?limit=1'),
+      realtime = await read(operator, branch + '/realtime/sources');
+    assert(
+      [auth, data, storage].every((x) => x.branch_id === scope.branch_id),
+      'Service scope differs',
+    );
+    assert(
+      [
+        auth.driver_enabled,
+        data.driver_enabled,
+        storage.driver_enabled,
+        storage.s3_compatible,
+        functions.driver_enabled,
+        realtime.enabled,
+      ].every((x) => typeof x === 'boolean'),
+      'Missing site driver evidence',
+    );
+    report.services = {
+      auth: { driver: auth.driver_enabled, state: auth.state },
+      data_api: { driver: data.driver_enabled, state: data.state },
+      storage: { driver: storage.driver_enabled, state: storage.state, s3: storage.s3_compatible },
+      functions: { driver: functions.driver_enabled },
+      realtime: { driver: realtime.enabled, visible_sources: realtime.items.length },
+    };
+    if (mode === 'observe') {
+      report.result = 'service_configuration_read';
+      return;
+    }
+    report.scope = orderScope(fixture);
+    assert(
+      auth.driver_enabled &&
+        data.driver_enabled &&
+        auth.state === 'active' &&
+        data.state === 'active' &&
+        auth.endpoint_id === scope.writer_id &&
+        data.endpoint_id === scope.writer_id &&
+        auth.audience === scope.branch_id &&
+        data.spec?.issuer === auth.issuer &&
+        data.spec?.audience === scope.branch_id &&
+        data.spec?.schema === fixture.schema,
+      'Original Managed Auth and Data API must be enabled and active on the same writer, issuer, audience and schema',
+    );
+    assert(
+      fixture.app_state && fixture.app_state !== fixture.console_state,
+      'Separate original application session required',
+    );
+    const app = await client(fixture.app_state);
+    const authPath = '/auth/v1/' + scope.branch_id;
+    const session = await read(app, authPath + '/get-session');
+    assert(
+      session?.user?.id === fixture.subject,
+      'Application session differs from original order subject',
+    );
+    const login = await read(app, authPath + '/token');
+    assert(typeof login.token === 'string', 'Current branch did not issue an application token');
+    const claims = JSON.parse(Buffer.from(login.token.split('.')[1], 'base64url').toString());
+    assert(
+      claims.sub === fixture.subject &&
+        claims.branch_id === scope.branch_id &&
+        claims.aud === scope.branch_id &&
+        claims.iss === auth.issuer,
+      'Application claims do not match the original branch and subject',
+    );
+    const sql = await client();
+    const authorization = { Authorization: 'Bearer ' + login.token };
+    const table = '/data/v1/' + scope.branch_id + '/orders';
+    const filter = new URLSearchParams({
+      id: 'eq.' + fixture.order_id,
+      select: 'id,owner_id,sku,quantity,payload_sha256',
+    });
+    const order = originalOrder(fixture);
+    report.order_sha256 = order.payload_sha256;
+    async function appRequest(step: string, post = false) {
+      const requestId = randomUUID();
+      const event: Record<string, unknown> = {
+        step,
+        client_request_id: requestId,
+        started_at: new Date().toISOString(),
+      };
+      events.push(event);
+      await save();
+      const opts = {
+        headers: { ...authorization, 'X-Request-ID': requestId },
+        maxRedirects: 0,
+        timeout: 90000,
+      };
+      let resp;
+      try {
+        resp = post
+          ? await sql.post(table, { ...opts, data: order })
+          : await sql.get(table + '?' + filter, opts);
+      } catch {
+        throw Error('No application response; reconcile using the original order ID');
+      }
+      event.finished_at = new Date().toISOString();
+      event.http_status = resp.status();
+      const returned = resp.headers()['x-request-id'];
+      if (returned === requestId) event.confirmed_request_id = requestId;
+      await save();
+      return resp;
+    }
+    report.action = await verifyOrder(mode === 'create' ? 'create' : 'readback', order, {
+      read: async (phase) => {
+        const response = await appRequest(phase);
+        assert(response.status() === 200, `Order read returned ${response.status()}`);
+        return response.json();
+      },
+      create: async () => {
+        report.submission = 'attempted';
+        const response = await appRequest('application_submit', true);
+        if (response.status() === 201) return 'created';
+        if (response.status() === 409 && (await response.json()).code === '23505')
+          return 'duplicate';
+        throw Error(`Order submission returned ${response.status()}`);
+      },
+    });
+    report.result = 'original_order_read_back';
+  } finally {
+    report.finished_at = new Date().toISOString();
+    try {
+      await save();
+    } finally {
+      await Promise.all(contexts.map((c) => c.dispose()));
+    }
+  }
+});
+
 // Read-only API checks and application protocol assertions complement UI actions.
 // Tokens/cookies/passwords never enter result.json, screenshots, traces or logs.
 test('Managed Auth: UI identity, native branch isolation, Data API RLS and cold wake', async ({
