@@ -819,6 +819,7 @@ func (s *server) swagger(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if _, ok := s.requireEndpoint(w, r); !ok {
 		return
 	}
@@ -832,10 +833,15 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 422, "invalid_period", "period must be 15m, 1h, 6h or 24h")
 		return
 	}
+	cutoff := time.Now().UTC()
 	items, err := s.many(r.Context(), `SELECT endpoint_id,sampled_at,observed_state,cpu_allocated_milli,cpu_used_milli,
         memory_allocated_mib,memory_used_mib,connections,active_connections,idle_connections,database_size_bytes,
-        deadlocks_total,rows_inserted_total,rows_updated_total,rows_deleted_total,errors
-        FROM metric_samples WHERE endpoint_id=$1 AND sampled_at > $2 ORDER BY sampled_at`, r.PathValue("endpoint"), time.Now().Add(-window))
+        deadlocks_total,rows_inserted_total,rows_updated_total,rows_deleted_total,errors,
+        COALESCE(dsga_probe_stage, CASE
+          WHEN dsga_vm_uid IS NOT NULL AND dsga_pg_started_at IS NOT NULL AND dsga_pg_sessions IS NOT NULL AND connections IS NOT NULL
+           AND NOT (errors ? 'postgres') THEN 'sql_bound'
+          WHEN errors->>'postgres'='dsga_observation_unavailable' THEN 'source_unavailable' END) AS probe_stage
+        FROM metric_samples WHERE endpoint_id=$1 AND sampled_at > $2 AND sampled_at <= $3 ORDER BY sampled_at`, r.PathValue("endpoint"), cutoff.Add(-window), cutoff)
 	if err != nil {
 		fail(w, r, 503, "metadata_unavailable", "Could not load metrics")
 		return
@@ -844,12 +850,16 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 	fresh := false
 	if len(items) > 0 {
 		if t, ok := items[len(items)-1]["sampled_at"].(time.Time); ok {
-			seconds := int(time.Since(t).Seconds())
+			seconds := int(cutoff.Sub(t).Seconds())
 			age = seconds
 			fresh = seconds <= 90
 		}
 	}
-	jsonResponse(w, 200, map[string]any{"endpoint_id": r.PathValue("endpoint"), "period": period,
+	serviceProbe := projectServiceProbe(items, cutoff)
+	for _, item := range items {
+		delete(item, "probe_stage")
+	}
+	jsonResponse(w, 200, map[string]any{"endpoint_id": r.PathValue("endpoint"), "period": period, "service_probe": serviceProbe,
 		"sample_interval_seconds": 30, "retention_days": 7, "sample_count": len(items), "latest_age_seconds": age, "fresh": fresh,
 		"sources": map[string]string{"allocation": "NeonVM Kubernetes CRD", "usage": "metrics-server / runner Pod", "postgres": "pg_stat_database / pg_stat_activity"}, "items": items})
 }

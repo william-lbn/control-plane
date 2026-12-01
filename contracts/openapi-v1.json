@@ -581,6 +581,9 @@
       "MetricHistory": {
         "type": "object",
         "properties": {
+          "service_probe": {
+            "$ref": "#/components/schemas/EndpointServiceProbe"
+          },
           "endpoint_id": {
             "type": "string"
           },
@@ -618,6 +621,24 @@
               "additionalProperties": true
             }
           }
+        }
+      },
+      "EndpointServiceProbe": {
+        "type": "object",
+        "description": "Historical DSGA Worker observations for this authorized endpoint and query window. The latest sample is a database collection timestamp. It does not attest continuous coverage, public client availability, or operation completion.",
+        "required": ["source", "query_cutoff", "latest_sample_at", "last_bound_sql_at", "sample_count", "bound_sql_count", "freshness", "latest_stage", "tls_state", "sql_state", "public_client_state"],
+        "properties": {
+          "source": {"const": "dsga_worker_proxy_statistics_v1"},
+          "query_cutoff": {"type": "string", "format": "date-time"},
+          "latest_sample_at": {"type": ["string", "null"], "format": "date-time"},
+          "last_bound_sql_at": {"type": ["string", "null"], "format": "date-time"},
+          "sample_count": {"type": "integer", "minimum": 0},
+          "bound_sql_count": {"type": "integer", "minimum": 0},
+          "freshness": {"enum": ["fresh", "stale", "no_sample"]},
+          "latest_stage": {"enum": ["no_sample", "source_unavailable", "not_attempted", "connect_unconfirmed", "tls_rejected", "authentication_rejected", "query_unconfirmed", "sql_bound", "sql_bound_tls", "sql_bound_verified_tls"]},
+          "tls_state": {"enum": ["unknown", "verified", "established", "verification_failed"]},
+          "sql_state": {"enum": ["unknown", "bound_query_succeeded", "not_attempted", "not_reached", "authentication_rejected"]},
+          "public_client_state": {"const": "not_collected"}
         }
       },
       "SQLResult": {

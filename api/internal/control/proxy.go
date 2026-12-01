@@ -143,6 +143,7 @@ type sqlResult struct {
 	Rows      [][]any  `json:"rows"`
 	Command   string   `json:"command"`
 	Truncated bool     `json:"truncated"`
+	transport string
 }
 
 func sqlConnectionConfig(host, port, role, password, database, selector string) (*pgx.ConnConfig, time.Duration, error) {
@@ -211,6 +212,15 @@ func runSQL(parent context.Context, host, port, role, password, database, select
 	}
 	defer rows.Close()
 	result := sqlResult{Columns: []string{}, Rows: [][]any{}, Command: ""}
+	if secure, ok := conn.PgConn().Conn().(*tls.Conn); ok {
+		state := secure.ConnectionState()
+		if state.HandshakeComplete {
+			result.transport = "tls"
+			if len(state.VerifiedChains) > 0 && state.ServerName != "" {
+				result.transport = "verified_tls"
+			}
+		}
+	}
 	for _, field := range rows.FieldDescriptions() {
 		result.Columns = append(result.Columns, string(field.Name))
 	}
