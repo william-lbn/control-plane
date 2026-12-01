@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	dsgapi "github.com/neondatabase/autoscaling/pkg/api/dsga"
+	"github.com/neondatabase/autoscaling/pkg/dsga/budget"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/qualificationissuer"
@@ -208,11 +209,8 @@ func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsg
 	if qualified.Identity.ComputeInstanceID != plan.ComputeInstanceID || qualified.NodeUID != string(node.UID) || qualified.RunnerPodName != vm.Status.PodName {
 		return errDSGACreationIdentity
 	}
-	for _, target := range s.Targets {
-		q, e := qualified.Target(target.VMMemoryBytes)
-		if e != nil || q.Limits.MemoryMaxBytes != target.NormalMemoryMaxBytes {
-			return errDSGACreationIdentity
-		}
+	if err := plan.matchSupplyQualification(qualified); err != nil {
+		return err
 	}
 	if _, err = current.supplyFact(ctx, "qualification_result", result); err != nil {
 		return err
@@ -226,6 +224,30 @@ func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsg
 	automatic.MaximumVMMemoryBytes = dsgapi.Uint64(maxMem) * (1 << 20)
 	selection := runtimeselection.Selection{ProtocolVersion: 1, Namespace: vm.Namespace, Name: vm.Name, Instance: fact.Observed.Instance, Incarnation: plan.Incarnation, Generation: 1, Qualification: result.Source, Automatic: &automatic}
 	return current.publishInitialRuntimeSelection(ctx, clients, selection, plan)
+}
+
+func (plan dsgaCreationPlan) matchSupplyQualification(qualified budget.PlatformQualification) error {
+	s := plan.VM.supply()
+	if s == nil {
+		return errDSGACreationIdentity
+	}
+	if s.ProtocolVersion == 2 && (plan.VM.ResourceLimits == nil || len(qualified.Targets) != len(s.Targets)) {
+		return errDSGACreationIdentity
+	}
+	for _, target := range s.Targets {
+		actual, err := qualified.Target(target.VMMemoryBytes)
+		if err != nil || actual.Limits.MemoryMaxBytes != target.NormalMemoryMaxBytes {
+			return errDSGACreationIdentity
+		}
+		if s.ProtocolVersion == 2 {
+			// 发行冻结整组限额；签发方实测可用内存和 Outside 的各分项。
+			expected, err := target.GuestHugeCreationTarget(*plan.VM.ResourceLimits)
+			if err != nil || !reflect.DeepEqual(actual.Limits, expected) {
+				return errDSGACreationIdentity
+			}
+		}
+	}
+	return nil
 }
 
 func waitDSGAQualification(ctx context.Context, clients kubernetes.Interface, original, wanted *batch.Job) (qualificationissuer.Result, error) {
