@@ -5,7 +5,7 @@ import type { Branch, Operation, Capabilities, PostgresRuntime } from '../../api
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
 import { SizingFields } from '../compute/SizingFields';
-import { validSizing } from '../compute/sizing';
+import { computeChoiceLabel, publishedComputeChoices, validSizing } from '../compute/sizing';
 import { branchComputeFields } from './branchComputeFields';
 
 type Kind = 'project' | 'branch' | 'endpoint';
@@ -188,7 +188,7 @@ export function CreateResource({
     endpointRuntime ? runtimeIdentity(endpointRuntime) : '',
   );
   const [runtimeError, setRuntimeError] = useState('');
-  const selectRuntime = kind === 'project' || (kind === 'endpoint' && runtimes.length > 0);
+  const selectRuntime = kind === 'project' || kind === 'endpoint';
   const selectedRuntime = runtimes.find(
     (value) => runtimeIdentity(value) === runtimeKey && value.create_enabled,
   );
@@ -198,9 +198,7 @@ export function CreateResource({
     api<Capabilities>('/api/v1/capabilities', { signal: controller.signal })
       .then((capabilities) => {
         if (controller.signal.aborted) return;
-        const choices = capabilities.compute_flavors?.length
-          ? capabilities.compute_flavors
-          : capabilities.postgres_runtimes || [];
+        const choices = publishedComputeChoices(capabilities);
         setRuntimes(choices);
         const first = defaultRuntime(choices);
         if (first) {
@@ -446,15 +444,18 @@ export function CreateResource({
                   resetKey();
                 }}
               >
-                {!selectedRuntime && <option value="">请选择可用版本</option>}
+                {!selectedRuntime && (
+                  <option value="">
+                    {kind === 'endpoint' ? '此项目当前没有可创建的规格' : '请选择可用规格'}
+                  </option>
+                )}
                 {runtimes.map((value) => (
                   <option
                     key={runtimeIdentity(value)}
                     value={runtimeIdentity(value)}
                     disabled={!value.create_enabled}
                   >
-                    PostgreSQL {value.postgres_version} · {value.region_id}
-                    {value.flavor_id ? ` · ${value.flavor_id}` : ''}
+                    {computeChoiceLabel(value)}
                     {value.memory_scaling === 'vm_and_postgres' ? ' · PG 内存自动伸缩' : ''}
                   </option>
                 ))}
@@ -705,6 +706,7 @@ export function CreateResource({
               </label>
             )}
           {(kind !== 'branch' || withEndpoint) &&
+            (!selectRuntime || !!selectedRuntime) &&
             (managedRuntime ? (
               <SizingFields
                 key={runtimeKey}
@@ -719,7 +721,8 @@ export function CreateResource({
               />
             ) : (
               <div className="form-grid create-bounds">
-                {!selectRuntime && (
+                {(!selectRuntime ||
+                  (kind === 'endpoint' && selectedRuntime?.memory_scaling === 'vm')) && (
                   <>
                     <label>
                       资源预设

@@ -13,6 +13,7 @@ import type {
   Project,
 } from '../../api';
 import { fmt, short, stateLabel, status, PageHeading, Empty } from '../../shared/ui';
+import { publishedComputeChoices } from '../compute/sizing';
 import { Compute } from '../compute/Compute';
 import { Monitoring } from '../monitoring/Monitoring';
 import { Connections } from '../connect/Connections';
@@ -256,11 +257,7 @@ export function ProjectWorkspace({
     return branch ? (
       <BranchDetail
         projectId={projectId}
-        computeFlavors={capabilities?.compute_flavors?.filter(
-          (item) =>
-            item.postgres_version === project.postgres_version &&
-            item.region_id === project.region_id,
-        )}
+        computeFlavors={publishedComputeChoices(capabilities, project)}
         branch={branch}
         endpoints={endpoints.filter((item) => item.branch_id === branchId)}
         canCreateEndpoint={
