@@ -5,7 +5,14 @@ import type { Branch, Operation, Capabilities, PostgresRuntime } from '../../api
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
 import { SizingFields } from '../compute/SizingFields';
-import { computeChoiceLabel, publishedComputeChoices, validSizing } from '../compute/sizing';
+import {
+  birthChoices,
+  canCreateRuntime,
+  computeChoiceLabel,
+  defaultBirthBounds,
+  publishedComputeChoices,
+  validBirthSizing,
+} from '../compute/sizing';
 import { branchComputeFields } from './branchComputeFields';
 
 type Kind = 'project' | 'branch' | 'endpoint';
@@ -28,8 +35,8 @@ const runtimeIdentity = (value: PostgresRuntime) =>
 
 function defaultRuntime(choices: PostgresRuntime[]) {
   return (
-    choices.find((value) => value.create_enabled && value.default_flavor) ||
-    choices.find((value) => value.create_enabled)
+    choices.find((value) => canCreateRuntime(value) && value.default_flavor) ||
+    choices.find(canCreateRuntime)
   );
 }
 
@@ -182,7 +189,9 @@ export function CreateResource({
   );
   const [password, setPassword] = useState('');
   const endpointRuntime = defaultRuntime(endpointRuntimes);
-  const [bounds, setBounds] = useState<Bounds>(endpointRuntime?.bounds || initialBounds);
+  const [bounds, setBounds] = useState<Bounds>(
+    endpointRuntime ? defaultBirthBounds(endpointRuntime) : initialBounds,
+  );
   const [runtimes, setRuntimes] = useState<PostgresRuntime[]>(endpointRuntimes);
   const [runtimeKey, setRuntimeKey] = useState(
     endpointRuntime ? runtimeIdentity(endpointRuntime) : '',
@@ -190,7 +199,7 @@ export function CreateResource({
   const [runtimeError, setRuntimeError] = useState('');
   const selectRuntime = kind === 'project' || kind === 'endpoint';
   const selectedRuntime = runtimes.find(
-    (value) => runtimeIdentity(value) === runtimeKey && value.create_enabled,
+    (value) => runtimeIdentity(value) === runtimeKey && canCreateRuntime(value),
   );
   useEffect(() => {
     if (kind !== 'project') return;
@@ -203,7 +212,7 @@ export function CreateResource({
         const first = defaultRuntime(choices);
         if (first) {
           setRuntimeKey(runtimeIdentity(first));
-          setBounds(first.bounds);
+          setBounds(defaultBirthBounds(first));
         } else setRuntimeError('当前没有可创建的 PostgreSQL 版本，请稍后重试。');
       })
       .catch(() => {
@@ -214,8 +223,7 @@ export function CreateResource({
   const resourceLimits = selectedRuntime?.bounds;
   const managedRuntime =
     selectedRuntime?.memory_scaling === 'vm_and_postgres' ? selectedRuntime : undefined;
-  const sizingValid =
-    !managedRuntime || validSizing(bounds, managedRuntime.bounds, managedRuntime.memory_slot_mib);
+  const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
 
   const [busy, setBusy] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -438,9 +446,9 @@ export function CreateResource({
                   const value = runtimes.find(
                     (item) => runtimeIdentity(item) === event.target.value,
                   );
-                  if (!value?.create_enabled) return;
+                  if (!value || !canCreateRuntime(value)) return;
                   setRuntimeKey(runtimeIdentity(value));
-                  setBounds(value.bounds);
+                  setBounds(defaultBirthBounds(value));
                   resetKey();
                 }}
               >
@@ -453,7 +461,7 @@ export function CreateResource({
                   <option
                     key={runtimeIdentity(value)}
                     value={runtimeIdentity(value)}
-                    disabled={!value.create_enabled}
+                    disabled={!canCreateRuntime(value)}
                   >
                     {computeChoiceLabel(value)}
                     {value.memory_scaling === 'vm_and_postgres' ? ' · PG 内存自动伸缩' : ''}
@@ -713,6 +721,7 @@ export function CreateResource({
                 value={bounds}
                 limits={managedRuntime.bounds}
                 memoryStep={managedRuntime.memory_slot_mib}
+                birth={birthChoices(managedRuntime)}
                 disabled={busy || !!operation}
                 onChange={(next) => {
                   setBounds(next);

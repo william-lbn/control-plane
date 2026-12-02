@@ -1,4 +1,4 @@
-import type { Capabilities, PostgresRuntime } from '../../api';
+import type { Capabilities, MemoryBirthRange, PostgresRuntime } from '../../api';
 
 export type Bounds = PostgresRuntime['bounds'];
 export type EndpointSizing =
@@ -70,4 +70,57 @@ export function computeChoiceLabel(runtime: PostgresRuntime): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+export function birthChoices(runtime: PostgresRuntime) {
+  const limits = runtime.bounds;
+  const { min_memory_mib, max_memory_mib } = limits;
+  const maxCPUFloor = runtime.min_selectable_max_cpu_milli ?? limits.max_cpu_milli;
+  const ranges = (runtime.memory_birth_ranges ?? [{ min_memory_mib, max_memory_mib }]).filter(
+    (pair) => validSizing({ ...limits, ...pair }, limits, runtime.memory_slot_mib),
+  );
+  const validFloor =
+    Number.isSafeInteger(maxCPUFloor) &&
+    maxCPUFloor % 250 === 0 &&
+    maxCPUFloor >= limits.min_cpu_milli &&
+    maxCPUFloor <= limits.max_cpu_milli;
+  return { ranges: validFloor ? ranges : [], maxCPUFloor };
+}
+
+export function matchesBirthRange(value: Bounds, choices: MemoryBirthRange[]) {
+  return choices.some(
+    (p) => value.min_memory_mib === p.min_memory_mib && value.max_memory_mib === p.max_memory_mib,
+  );
+}
+
+export function canCreateRuntime(runtime: PostgresRuntime) {
+  return (
+    runtime.create_enabled &&
+    (runtime.memory_scaling !== 'vm_and_postgres' || birthChoices(runtime).ranges.length > 0)
+  );
+}
+
+export function defaultBirthBounds(runtime: PostgresRuntime): Bounds {
+  if (runtime.memory_scaling !== 'vm_and_postgres') return runtime.bounds;
+  const { ranges } = birthChoices(runtime);
+  if (!ranges.length || matchesBirthRange(runtime.bounds, ranges)) return runtime.bounds;
+  return { ...runtime.bounds, ...ranges[0] };
+}
+
+export function validBirthSizing(value: Bounds, runtime: PostgresRuntime) {
+  const { ranges, maxCPUFloor } = birthChoices(runtime);
+  return (
+    validSizing(value, runtime.bounds, runtime.memory_slot_mib) &&
+    value.max_cpu_milli >= maxCPUFloor &&
+    matchesBirthRange(value, ranges)
+  );
+}
+
+export function memoryChoicesForMode(ranges: MemoryBirthRange[], fixed: boolean, limits: Bounds) {
+  const cpuCanScale = limits.min_cpu_milli < limits.max_cpu_milli;
+  return ranges.filter((p) =>
+    fixed
+      ? p.min_memory_mib === p.max_memory_mib
+      : cpuCanScale || p.min_memory_mib !== p.max_memory_mib,
+  );
 }

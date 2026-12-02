@@ -92,7 +92,10 @@ export type Endpoint = {
   runtime: Runtime;
 };
 export type Feature = { enabled: boolean; reason: string };
+export type MemoryBirthRange = { min_memory_mib: number; max_memory_mib: number };
 export type PostgresRuntime = {
+  memory_birth_ranges?: MemoryBirthRange[];
+  min_selectable_max_cpu_milli?: number;
   flavor_id?: string;
   default_flavor?: boolean;
   postgres_version: number;

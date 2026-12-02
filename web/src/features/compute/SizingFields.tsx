@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { fixedBounds } from './sizing';
+import { fixedBounds, matchesBirthRange, memoryChoicesForMode } from './sizing';
+import type { MemoryBirthRange } from '../../api';
 import type { Bounds } from './sizing';
 
 export function SizingFields({
@@ -7,6 +8,7 @@ export function SizingFields({
   limits,
   memoryStep,
   memoryTargets,
+  birth,
   cpuLocked = false,
   disabled,
   onChange,
@@ -15,6 +17,7 @@ export function SizingFields({
   limits: Bounds;
   memoryStep: number;
   memoryTargets?: number[];
+  birth?: { ranges: MemoryBirthRange[]; maxCPUFloor: number };
   cpuLocked?: boolean;
   disabled: boolean;
   onChange: (bounds: Bounds) => void;
@@ -22,7 +25,31 @@ export function SizingFields({
   const [fixed, setFixed] = useState(
     value.min_cpu_milli === value.max_cpu_milli && value.min_memory_mib === value.max_memory_mib,
   );
-  const canFix = !cpuLocked || limits.min_cpu_milli === limits.max_cpu_milli;
+  const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits);
+  const canFix =
+    (!cpuLocked || limits.min_cpu_milli === limits.max_cpu_milli) &&
+    (!birth || memoryChoicesForMode(birth.ranges, true, limits).length > 0);
+  function selectMode(nextFixed: boolean) {
+    const next = nextFixed
+      ? fixedBounds({
+          ...value,
+          min_cpu_milli: Math.max(value.min_cpu_milli, birth?.maxCPUFloor ?? limits.min_cpu_milli),
+        })
+      : { ...value, max_cpu_milli: limits.max_cpu_milli, max_memory_mib: limits.max_memory_mib };
+    if (birth) {
+      const available = memoryChoicesForMode(birth.ranges, nextFixed, limits);
+      if (!available.length) return;
+      if (!matchesBirthRange(next, available)) Object.assign(next, available[0]);
+      if (
+        !nextFixed &&
+        next.min_memory_mib === next.max_memory_mib &&
+        next.min_cpu_milli === next.max_cpu_milli
+      )
+        next.min_cpu_milli = limits.min_cpu_milli;
+    }
+    setFixed(nextFixed);
+    onChange(next);
+  }
   const rangeAvailable =
     limits.min_cpu_milli !== limits.max_cpu_milli ||
     limits.min_memory_mib !== limits.max_memory_mib;
@@ -64,24 +91,18 @@ export function SizingFields({
           aria-label="计算资源模式"
           value={fixed ? 'fixed' : 'auto'}
           disabled={disabled}
-          onChange={(event) => {
-            const nextFixed = event.target.value === 'fixed';
-            setFixed(nextFixed);
-            onChange(
-              nextFixed
-                ? fixedBounds(value)
-                : {
-                    ...value,
-                    max_cpu_milli: limits.max_cpu_milli,
-                    max_memory_mib: limits.max_memory_mib,
-                  },
-            );
-          }}
+          onChange={(event) => selectMode(event.target.value === 'fixed')}
         >
           <option value="fixed" disabled={!canFix}>
             固定规格
           </option>
-          <option value="auto" disabled={!rangeAvailable}>
+          <option
+            value="auto"
+            disabled={
+              !rangeAvailable ||
+              (birth && !memoryChoicesForMode(birth.ranges, false, limits).length)
+            }
+          >
             自动伸缩
           </option>
         </select>
@@ -89,22 +110,53 @@ export function SizingFields({
       {field(
         'min_cpu_milli',
         fixed ? 'CPU' : '最小 CPU',
-        limits.min_cpu_milli,
+        fixed && birth ? birth.maxCPUFloor : limits.min_cpu_milli,
         limits.max_cpu_milli,
         250,
         1000,
       )}
       {!fixed &&
-        field('max_cpu_milli', '最大 CPU', limits.min_cpu_milli, limits.max_cpu_milli, 250, 1000)}
-      {field(
-        'min_memory_mib',
-        fixed ? '内存' : '最小内存',
-        limits.min_memory_mib,
-        limits.max_memory_mib,
-        memoryStep,
-        1024,
+        field(
+          'max_cpu_milli',
+          '最大 CPU',
+          birth?.maxCPUFloor ?? limits.min_cpu_milli,
+          limits.max_cpu_milli,
+          250,
+          1000,
+        )}
+      {choices && (
+        <label>
+          {fixed ? '内存' : '内存伸缩范围'}（GiB）
+          <select
+            aria-label={fixed ? '内存' : '内存伸缩范围'}
+            disabled={disabled}
+            value={choices.findIndex((p) => matchesBirthRange(value, [p]))}
+            onChange={(event) => {
+              const pair = choices[Number(event.target.value)];
+              if (pair) onChange({ ...value, ...pair });
+            }}
+          >
+            {choices.map((p, i) => (
+              <option key={p.min_memory_mib + '-' + p.max_memory_mib} value={i}>
+                {p.min_memory_mib === p.max_memory_mib
+                  ? p.min_memory_mib / 1024
+                  : p.min_memory_mib / 1024 + '–' + p.max_memory_mib / 1024}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
-      {!fixed &&
+      {!choices &&
+        field(
+          'min_memory_mib',
+          fixed ? '内存' : '最小内存',
+          limits.min_memory_mib,
+          limits.max_memory_mib,
+          memoryStep,
+          1024,
+        )}
+      {!choices &&
+        !fixed &&
         field(
           'max_memory_mib',
           '最大内存',

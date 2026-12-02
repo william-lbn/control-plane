@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  birthChoices,
+  canCreateRuntime,
+  defaultBirthBounds,
+  memoryChoicesForMode,
+  validBirthSizing,
   computeChoiceLabel,
   fixedBounds,
   publishedComputeChoices,
@@ -91,5 +96,55 @@ test('project and branch endpoint creation resolve the same published versions, 
       },
     }),
     /4 vCPU \/ 8 GiB$/,
+  );
+});
+
+test('birth uses exact published pairs and the host budget for maximum CPU', () => {
+  const full = { min_memory_mib: 1024, max_memory_mib: 8192 };
+  const low = { min_memory_mib: 1024, max_memory_mib: 1024 };
+  const high = { min_memory_mib: 8192, max_memory_mib: 8192 };
+  const runtime = {
+    region_id: 'test',
+    postgres_version: 17,
+    memory_scaling: 'vm_and_postgres' as const,
+    create_enabled: true,
+    bounds: envelope,
+    memory_slot_mib: 1024,
+    min_selectable_max_cpu_milli: 1000,
+    memory_birth_ranges: [low, high, full],
+  };
+  const fixed = { ...envelope, min_cpu_milli: 1000, max_cpu_milli: 1000, ...high };
+  assert.ok(validBirthSizing(fixed, runtime));
+  assert.equal(
+    validBirthSizing({ ...fixed, min_cpu_milli: 500, max_cpu_milli: 500 }, runtime),
+    false,
+  );
+  assert.equal(validBirthSizing({ ...fixed, min_memory_mib: 2048 }, runtime), false);
+  assert.equal(validBirthSizing({ ...fixed, max_cpu_milli: 1001 }, runtime), false);
+  assert.ok(validBirthSizing(envelope, runtime));
+  assert.deepEqual(memoryChoicesForMode(runtime.memory_birth_ranges, true, envelope), [low, high]);
+  assert.deepEqual(
+    memoryChoicesForMode(runtime.memory_birth_ranges, false, { ...envelope, min_cpu_milli: 4000 }),
+    [full],
+  );
+  assert.deepEqual(defaultBirthBounds({ ...runtime, memory_birth_ranges: [high] }), {
+    ...envelope,
+    ...high,
+  });
+  const legacy = {
+    ...runtime,
+    memory_birth_ranges: undefined,
+    min_selectable_max_cpu_milli: undefined,
+  };
+  assert.deepEqual(birthChoices(legacy), { ranges: [full], maxCPUFloor: 4000 });
+  assert.equal(validBirthSizing(fixed, legacy), false);
+  assert.equal(canCreateRuntime({ ...runtime, memory_birth_ranges: [] }), false);
+  assert.equal(canCreateRuntime({ ...runtime, min_selectable_max_cpu_milli: 125 }), false);
+  assert.equal(
+    canCreateRuntime({
+      ...runtime,
+      memory_birth_ranges: [{ min_memory_mib: 1, max_memory_mib: 2 }],
+    }),
+    false,
   );
 });
