@@ -201,7 +201,7 @@ func TestDSGARuntimeCapabilitiesPublishOnlyConfiguredProductFields(t *testing.T)
 	t.Setenv("NEON_V2_CREATE_ENABLED", "true")
 	t.Setenv("NEON_DSGA_CREATE_ENABLED", "true")
 	s := &server{kube: &kubeClient{namespace: "neon"}, idempotencyKey: make([]byte, 32)}
-	options := s.postgresRuntimeOptions()
+	options, _ := s.runtimeChoices()
 	if len(options) != 2 || options[0].PostgresVersion != 17 || options[1].PostgresVersion != 18 || !options[1].CreateEnabled || options[1].MemoryScaling != "vm_and_postgres" {
 		t.Fatal("configured product versions missing")
 	}
@@ -215,12 +215,12 @@ func TestDSGARuntimeCapabilitiesPublishOnlyConfiguredProductFields(t *testing.T)
 		}
 	}
 	t.Setenv("NEON_DSGA_CREATE_ENABLED", "false")
-	options = s.postgresRuntimeOptions()
+	options, _ = s.runtimeChoices()
 	if options[0].CreateEnabled || options[1].CreateEnabled {
 		t.Fatal("runtime creation gate bypassed")
 	}
 	t.Setenv("NEON_DSGA_RUNTIME_CATALOG", "invalid")
-	if len(s.postgresRuntimeOptions()) != 0 {
+	if options, flavors := s.runtimeChoices(); len(options)+len(flavors) != 0 {
 		t.Fatal("unconfirmed runtime advertised")
 	}
 }
@@ -325,7 +325,7 @@ func TestDSGAFlavorCatalogSelectionIsExplicitAndPreservesLegacyProjection(t *tes
 		t.Fatalf("unconfigured flavor was selected: %v", err)
 	}
 	s := &server{kube: newCredentialProducerAPI(t, "success").kube}
-	runtimes, flavors := s.postgresRuntimeOptions(), s.dsgaRuntimeOptions(true)
+	runtimes, flavors := s.runtimeChoices()
 	if len(runtimes) != 2 || len(flavors) != 4 || runtimes[0].FlavorID != "" ||
 		flavors[0].FlavorID != "standard" || !flavors[0].DefaultFlavor ||
 		flavors[1].FlavorID != "reader-preview" || flavors[1].DefaultFlavor {
@@ -381,5 +381,29 @@ func TestDSGAFlavorProjectReplayKeepsFrozenSelectionAcrossCatalogRotation(t *tes
 	f.body.FlavorID = "standard"
 	if result := f.request("creation_admin", key, f.body); result.Code != 409 {
 		t.Fatalf("same key allowed a different flavor: %d", result.Code)
+	}
+}
+
+func TestSizingLimitsUseConfiguredChoices(t *testing.T) {
+	base := postgresRuntimeOption{Bounds: createBounds{2000, 2000, 7168, 8192}, MemorySlotMiB: 1024}
+	small := postgresRuntimeOption{Bounds: createBounds{500, 500, 1024, 1024}, MemorySlotMiB: 256}
+	large := postgresRuntimeOption{Bounds: createBounds{4000, 4000, 8192, 8192}, MemorySlotMiB: 1024}
+	legacy := postgresRuntimeOption{Bounds: defaults(nil), MemorySlotMiB: 1024}
+	for _, tc := range []struct {
+		name              string
+		runtimes, flavors []postgresRuntimeOption
+		public            string
+	}{
+		{"named", []postgresRuntimeOption{base}, []postgresRuntimeOption{base, small, large}, `{"min_cpu_milli":500,"max_cpu_milli":4000,"min_memory_mib":1024,"max_memory_mib":8192,"supported_memory_slot_mib":[256,1024]}`},
+		{"unnamed", []postgresRuntimeOption{base}, nil, `{"min_cpu_milli":2000,"max_cpu_milli":2000,"min_memory_mib":7168,"max_memory_mib":8192,"supported_memory_slot_mib":[1024]}`},
+		{"legacy", []postgresRuntimeOption{legacy}, nil, `{"min_cpu_milli":1000,"max_cpu_milli":2000,"min_memory_mib":1024,"max_memory_mib":3072,"supported_memory_slot_mib":[1024]}`},
+		{"empty", nil, nil, `{"supported_memory_slot_mib":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(sizingLimits(tc.runtimes, tc.flavors))
+			if err != nil || string(raw) != tc.public {
+				t.Fatalf("public sizing limits = %s (%v)", raw, err)
+			}
+		})
 	}
 }

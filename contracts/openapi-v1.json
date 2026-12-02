@@ -232,6 +232,7 @@
           },
           "limits": {
             "type": "object",
+            "description": "Overall lower and upper values across the configured compute choices. Select one PG, region and flavor for request validation. An empty catalog returns an empty supported_memory_slot_mib list and omits numeric bounds.",
             "additionalProperties": true
           },
           "runtime": {

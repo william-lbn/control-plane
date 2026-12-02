@@ -395,6 +395,7 @@ func (s *server) routes() *http.ServeMux {
 }
 
 func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
+	runtimes, flavors := s.runtimeChoices()
 	creation := map[string]any{"enabled": creationEnabled(), "reason": "m2_create_driver"}
 	if !creationEnabled() {
 		creation["reason"] = "creation_driver_disabled"
@@ -402,8 +403,8 @@ func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{
 		"cluster_id": "rke2-lab", "observed_at": time.Now().UTC(),
 		"runtime":           s.runtimeStatus(r.Context()),
-		"postgres_runtimes": s.postgresRuntimeOptions(),
-		"compute_flavors":   s.dsgaRuntimeOptions(true),
+		"postgres_runtimes": runtimes,
+		"compute_flavors":   flavors,
 		"features": map[string]any{
 			"console_invitations":  map[string]any{"enabled": true, "reason": "account_bound_invitation_registration"},
 			"tenant_authorization": map[string]any{"enabled": true, "reason": "organization_and_additive_project_policy"},
@@ -424,7 +425,7 @@ func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 		"services": map[string]any{"postgres": map[string]any{"enabled": true, "reason": "read_and_query_validated"},
 			"auth": map[string]any{"enabled": managedAuthEnabled(), "reason": "better_auth_branch_identity"}, "object_storage": map[string]any{"enabled": s.storage != nil, "reason": "branch_object_rest_v1_s3_gate_pending"}, "functions": map[string]any{"enabled": s.functions != nil, "reason": "native_microvm_http_preview", "public_http_enabled": s.functions != nil && functionPublicOrigin() != "", "automatic_zero_enabled": s.functions != nil && functionPublicOrigin() != "", "production_qualified": false}, "ai_gateway": map[string]any{"enabled": s.aiEnabled(), "reason": "approved_routes_text_chat_preview", "production_qualified": false},
 			"data_api": map[string]any{"enabled": dataAPIEnabled(), "reason": "native_driver_branch_transport"}},
-		"limits": map[string]any{"min_cpu_milli": 1000, "max_cpu_milli": 2000, "min_memory_mib": 1024, "max_memory_mib": 3072, "supported_memory_slot_mib": []int{1024}},
+		"limits": sizingLimits(runtimes, flavors),
 	})
 }
 

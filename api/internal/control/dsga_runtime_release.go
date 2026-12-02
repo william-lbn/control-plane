@@ -3,6 +3,7 @@ package control
 import (
 	"errors"
 	"os"
+	"slices"
 )
 
 var errDSGARuntimeUnavailable = errors.New("requested PostgreSQL runtime is not configured")
@@ -124,38 +125,58 @@ type postgresRuntimeOption struct {
 	MemorySlotMiB   uint64       `json:"memory_slot_mib"`
 }
 
-func (s *server) postgresRuntimeOptions() []postgresRuntimeOption {
-	return s.dsgaRuntimeOptions(false)
-}
-
-func (s *server) dsgaRuntimeOptions(flavors bool) []postgresRuntimeOption {
-	// 已配置内存发行目录的部署只公布该目录；不额外显示未配置的PG16。
-	// 全无新目录时保留旧部署兼容入口，不将其纳入本轮PG17/18验收。
+// The two public projections and the sizing summary share one validated catalog snapshot.
+func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
+	runtimes, flavors = []postgresRuntimeOption{}, []postgresRuntimeOption{}
 	if os.Getenv("NEON_DSGA_RUNTIME_CATALOG") == "" && os.Getenv("NEON_DSGA_CREATION_POLICY") == "" {
-		if flavors {
-			return []postgresRuntimeOption{}
-		}
-		return []postgresRuntimeOption{{PostgresVersion: 16, RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: 1024}}
+		return []postgresRuntimeOption{{PostgresVersion: 16, RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: 1024}}, flavors
 	}
-	options := []postgresRuntimeOption{}
 	if s.kube == nil {
-		return options
+		return
 	}
 	policies, err := readDSGARuntimePolicies(s.kube.namespace)
 	if err != nil {
-		return options
+		return
 	}
 	enabled := creationEnabled() && os.Getenv("NEON_DSGA_CREATE_ENABLED") == "true" && len(s.idempotencyKey) >= 32
 	for _, p := range policies {
-		if flavors && p.Creation.FlavorID == "" || !flavors && p.Creation.FlavorID != "" && !p.DefaultFlavor {
-			continue
-		}
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
 			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20)}
-		if flavors {
-			option.FlavorID, option.DefaultFlavor = p.Creation.FlavorID, p.DefaultFlavor
+		if p.Creation.FlavorID == "" || p.DefaultFlavor {
+			runtimes = append(runtimes, option)
 		}
-		options = append(options, option)
+		if p.Creation.FlavorID != "" {
+			option.FlavorID, option.DefaultFlavor = p.Creation.FlavorID, p.DefaultFlavor
+			flavors = append(flavors, option)
+		}
 	}
-	return options
+	return
+}
+
+type runtimeSizingLimits struct {
+	*createBounds
+	MemorySlots []uint64 `json:"supported_memory_slot_mib"`
+}
+
+func sizingLimits(runtimes, flavors []postgresRuntimeOption) runtimeSizingLimits {
+	choices := flavors
+	if len(choices) == 0 {
+		choices = runtimes
+	}
+	limits := runtimeSizingLimits{MemorySlots: []uint64{}}
+	if len(choices) == 0 {
+		return limits
+	}
+	bounds := choices[0].Bounds
+	for _, option := range choices {
+		bounds.MinCPU = min(bounds.MinCPU, option.Bounds.MinCPU)
+		bounds.MaxCPU = max(bounds.MaxCPU, option.Bounds.MaxCPU)
+		bounds.MinMem = min(bounds.MinMem, option.Bounds.MinMem)
+		bounds.MaxMem = max(bounds.MaxMem, option.Bounds.MaxMem)
+		limits.MemorySlots = append(limits.MemorySlots, option.MemorySlotMiB)
+	}
+	slices.Sort(limits.MemorySlots)
+	limits.MemorySlots = slices.Compact(limits.MemorySlots)
+	limits.createBounds = &bounds
+	return limits
 }
