@@ -61,7 +61,12 @@ func initializationBindingFixture(t *testing.T, action ...string) (context.Conte
 
 func initializationBindingFixtureWithNativeVersion(t *testing.T, version dsgaNativeBootstrapVersion, action ...string) (context.Context, *dsgaCreationBinding, *creationTestAPI, **core.Secret, *core.Service, *http.Client, *initializationTestState, dsgaInitializationResponse) {
 	t.Helper()
-	ctx, binding, services, f, source := dsgaServicesSourceFixtureWithNativeVersion(t, "success", version, action...)
+	return initializationBindingFixtureWithProfile(t, version, dsgaVMProfileV5Fixture(), action...)
+}
+
+func initializationBindingFixtureWithProfile(t *testing.T, version dsgaNativeBootstrapVersion, profile dsgaVMProfile, action ...string) (context.Context, *dsgaCreationBinding, *creationTestAPI, **core.Secret, *core.Service, *http.Client, *initializationTestState, dsgaInitializationResponse) {
+	t.Helper()
+	ctx, binding, services, f, source := dsgaServicesSourceFixtureWithProfile(t, "success", version, profile, action...)
 	if err := binding.prepareServices(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -37,7 +37,7 @@ func (binding *dsgaCreationBinding) configureGenericCompute(ctx context.Context)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	for {
-		current, vm, err := binding.originalCompute(ctx)
+		current, vm, err := binding.originalReadyCompute(ctx)
 		if err != nil {
 			return err
 		}
@@ -83,7 +83,7 @@ func (binding *dsgaCreationBinding) configureGenericCompute(ctx context.Context)
 		// POST之前重新确认当前lease与原VM；HTTP状态只是选择是否发送原配置，
 		// 不是Ready/预算/normal许可。返回后原初始化和SQL链仍逐项验证。
 		beforePost := func() error {
-			_, fresh, err := binding.originalCompute(ctx)
+			_, fresh, err := binding.originalReadyCompute(ctx)
 			if err != nil {
 				return err
 			}

@@ -138,7 +138,7 @@ func sameDSGAQualificationJob(got, wanted *batch.Job) bool {
 }
 
 func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsgaInitializationResponse) error {
-	current, vm, err := b.originalCompute(ctx)
+	current, vm, err := b.originalReadyCompute(ctx)
 	if err != nil {
 		return err
 	}

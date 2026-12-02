@@ -71,16 +71,18 @@ func (p *dsgaRunnerPodResources) requirements() core.ResourceRequirements {
 
 // 使用官方NeonVM字段，不生成部署/镜像。镜像必须由可信发行配置提供digest，
 // 不从租户请求或恢复时env选择。v3冻结节点放置，v4冻结通用Guest启动，v5
-// 在原有启动合同上增加不可变Runner Pod硬资源预算；旧版本保持原始投影。
+// 在原有启动合同上增加不可变Runner Pod硬资源预算；v6冻结CPU运行合同，旧版本保持原始投影。
 type dsgaVMProfile struct {
-	ProtocolVersion  uint32 `json:"protocol_version"`
-	Architecture     string `json:"architecture"`
-	RunnerImage      string `json:"runner_image"`
-	KernelImage      string `json:"kernel_image"`
-	RootDiskBytes    uint64 `json:"root_disk_bytes"`
-	SchedulerName    string `json:"scheduler_name"`
-	ServiceAccount   string `json:"service_account"`
-	TLSClusterIssuer string `json:"tls_cluster_issuer"`
+	// v6显式选择原Runner/Node固定CPU承诺；旧计划保持零值和原始JSON投影。
+	RuntimeContractVersion uint32 `json:"runtime_contract_version,omitempty"`
+	ProtocolVersion        uint32 `json:"protocol_version"`
+	Architecture           string `json:"architecture"`
+	RunnerImage            string `json:"runner_image"`
+	KernelImage            string `json:"kernel_image"`
+	RootDiskBytes          uint64 `json:"root_disk_bytes"`
+	SchedulerName          string `json:"scheduler_name"`
+	ServiceAccount         string `json:"service_account"`
+	TLSClusterIssuer       string `json:"tls_cluster_issuer"`
 	// v2显式冻结整个Guest初始聚合额度，不从RSS或固定比例猜预算。v1仅供历史
 	// 只读解码；新生产显式v3/v4。历史v2仅按已绑定同UID核对，不能从env补计划。
 	ResourceLimits *resourceguard.Limits `json:"resource_limits,omitempty"`
@@ -94,9 +96,13 @@ type dsgaVMProfile struct {
 }
 
 func (v dsgaVMProfile) validate() error {
-	if (v.ProtocolVersion != 1 && v.ProtocolVersion != 2 && v.ProtocolVersion != 3 && v.ProtocolVersion != 4 && v.ProtocolVersion != 5) || (v.Architecture != "amd64" && v.Architecture != "arm64") ||
+	if (v.ProtocolVersion != 1 && v.ProtocolVersion != 2 && v.ProtocolVersion != 3 && v.ProtocolVersion != 4 && v.ProtocolVersion != 5 && v.ProtocolVersion != 6) || (v.Architecture != "amd64" && v.Architecture != "arm64") ||
 		!dsgaPinnedImage.MatchString(v.RunnerImage) || !dsgaPinnedImage.MatchString(v.KernelImage) ||
 		v.RootDiskBytes < 1<<30 || v.RootDiskBytes > 1<<63-1 || v.RootDiskBytes%(1<<20) != 0 {
+		return errDSGACreationPlan
+	}
+	if (v.ProtocolVersion == 6 && v.RuntimeContractVersion != 1) ||
+		(v.ProtocolVersion != 6 && v.RuntimeContractVersion != 0) {
 		return errDSGACreationPlan
 	}
 	issuers := []string{v.SchedulerName, v.ServiceAccount}
@@ -146,11 +152,15 @@ func (v dsgaVMProfile) validate() error {
 		if !v.generic() || v.RunnerPodResources != nil {
 			return errDSGACreationPlan
 		}
-	case 5:
+	case 5, 6:
 		if v.RunnerPodResources == nil || v.RunnerPodResources.validate() != nil {
 			return errDSGACreationPlan
 		}
 	default:
+		return errDSGACreationPlan
+	}
+	if v.ProtocolVersion == 6 && (v.RunnerPodResources.CPURequestMilli != v.RunnerPodResources.CPULimitMilli ||
+		v.RunnerPodResources.CPULimitMilli > 64000) {
 		return errDSGACreationPlan
 	}
 	return v.Placement.validate(v.Architecture)
@@ -159,6 +169,16 @@ func (v dsgaVMProfile) validate() error {
 // validatePodResourcesForBounds只校验v5新增的Runner Pod硬预算。v3/v4是已
 // 发布的不可变历史协议，缺少该字段是其原始语义，不得在恢复时静默回填。
 func (v dsgaVMProfile) validatePodResourcesForBounds(maxCPU, maxMemMiB int) error {
+	if v.ProtocolVersion == 6 {
+		p := v.RunnerPodResources
+		if p.validate() != nil || v.RuntimeContractVersion != 1 || maxCPU <= 0 || maxCPU > 64000 ||
+			maxMemMiB <= 0 || maxMemMiB > 1<<31-1 || p.CPURequestMilli < int64(maxCPU) ||
+			p.CPURequestMilli != p.CPULimitMilli || p.CPULimitMilli > 64000 ||
+			p.MemoryRequestBytes < int64(maxMemMiB)*(1<<20)+dsgaRunnerPodMemoryOverheadBytes {
+			return errDSGACreationPlan
+		}
+		return nil
+	}
 	if v.ProtocolVersion != 5 {
 		return nil
 	}
@@ -166,7 +186,7 @@ func (v dsgaVMProfile) validatePodResourcesForBounds(maxCPU, maxMemMiB int) erro
 }
 
 func (v dsgaVMProfile) validateResourceBudget(b dsgaBootstrapBudget) error {
-	if v.validate() != nil || (v.ProtocolVersion != 2 && v.ProtocolVersion != 3 && v.ProtocolVersion != 4 && v.ProtocolVersion != 5) || v.ResourceLimits == nil || b.validate() != nil {
+	if v.validate() != nil || (v.ProtocolVersion != 2 && v.ProtocolVersion != 3 && v.ProtocolVersion != 4 && v.ProtocolVersion != 5 && v.ProtocolVersion != 6) || v.ResourceLimits == nil || b.validate() != nil {
 		return errDSGACreationPlan
 	}
 	upper, err := v.ResourceLimits.TotalUpperBytes()
@@ -199,6 +219,11 @@ func (v dsgaVMProfile) clone() dsgaVMProfile {
 	v.Placement = v.Placement.clone()
 	v.GenericGuest = v.GenericGuest.clone()
 	return v
+}
+
+// 精确列举可创建新实例的协议。历史版本不可被当前配置静默升级。
+func (v dsgaVMProfile) canCreateVM() bool {
+	return v.ProtocolVersion == 5 || v.ProtocolVersion == 6
 }
 
 const dsgaConfigMount = "/run/neon/config"
@@ -241,7 +266,7 @@ func renderDSGAVM(p createPayload, plan dsgaCreationPlan) (*vmv1.VirtualMachine,
 	vm := &vmv1.VirtualMachine{TypeMeta: metav1.TypeMeta{APIVersion: vmv1.SchemeGroupVersion.String(), Kind: "VirtualMachine"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: plan.Namespace, Labels: labels, Annotations: map[string]string{"autoscaling.neon.tech/bounds": string(bounds)}},
 		Spec: vmv1.VirtualMachineSpec{
-			DSGABootstrap: &vmv1.DSGABootstrap{ProtocolVersion: 1, Incarnation: plan.Incarnation, ComputeInstanceID: plan.ComputeInstanceID},
+			DSGABootstrap: &vmv1.DSGABootstrap{ProtocolVersion: 1, RuntimeContractVersion: v.RuntimeContractVersion, Incarnation: plan.Incarnation, ComputeInstanceID: plan.ComputeInstanceID},
 			QMP:           20183, QMPManual: 20184, RunnerPort: 25183, TerminationGracePeriodSeconds: &grace,
 			SchedulerName: v.SchedulerName, ServiceAccountName: v.ServiceAccount, RestartPolicy: vmv1.RestartPolicyAlways,
 			PodResources:       v.RunnerPodResources.requirements(),
@@ -337,7 +362,7 @@ func (binding *dsgaCreationBinding) prepareVM(ctx context.Context) (*vmv1.Virtua
 		// 只有v5冻结了Runner Pod硬预算，允许从未绑定状态创建新VM。
 		// v1-v4仍可GET并核对原UID，未知写入的原对象可以恢复；若对象不存在，
 		// 必须拒绝POST，不能用新资源预算改写历史Operation。
-		RequireExisting: plan.VM.ProtocolVersion != 5,
+		RequireExisting: !plan.VM.canCreateVM(),
 		ExpectedVMUID:   types.UID(current.vmUID), ExpectedConfigUID: types.UID(current.configUID),
 		Bind: func(ctx context.Context, vm *vmv1.VirtualMachine) error {
 			if err := check(vm); err != nil {

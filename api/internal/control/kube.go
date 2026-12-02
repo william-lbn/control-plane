@@ -20,6 +20,7 @@ import (
 type kubeClient struct {
 	base, namespace, token, tokenFile string
 	http                              *http.Client
+	cpuObserve                        dsgaCPUObserve // 仅私有协议测试注入；生产 nil 使用原可信 typed Reader。
 }
 type kubeError struct {
 	Status  int

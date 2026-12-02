@@ -181,7 +181,7 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 	if plan.RetainCatalog && (!plan.VM.generic() || p.ParentTimelineID != "" || p.ParentLSN != "" || p.RestoreSource != "" || p.CatalogPolicy != "") {
 		return errDSGACreationPlan
 	}
-	if plan.ResumeGeneration && (!plan.RetainCatalog || plan.VM.supply() == nil || plan.VM.ProtocolVersion != 5 || plan.Credentials.validate() != nil) {
+	if plan.ResumeGeneration && (!plan.RetainCatalog || plan.VM.supply() == nil || !plan.VM.canCreateVM() || plan.Credentials.validate() != nil) {
 		return errDSGACreationPlan
 	}
 	if !plan.ResumeGeneration && (plan.ResumeMinMem != 0 || plan.ResumeMaxMem != 0) {

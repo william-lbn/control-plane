@@ -124,6 +124,9 @@ func (binding *dsgaCreationBinding) observeInitializationWithHTTP(ctx context.Co
 		if err != nil || !sameDSGAVM(vm, wanted) {
 			return nil, errDSGACreationIdentity
 		}
+		if err := observeDSGACPUEntitlement(ctx, current.server.kube, vm); err != nil {
+			return nil, err
+		}
 		return vm, nil
 	}
 	vm, err := readVM()

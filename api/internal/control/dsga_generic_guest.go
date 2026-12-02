@@ -128,7 +128,7 @@ func (p *dsgaGenericGuestProfile) clone() *dsgaGenericGuestProfile {
 	return &out
 }
 func (v dsgaVMProfile) generic() bool {
-	return v.ProtocolVersion == 4 || (v.ProtocolVersion == 5 && v.GenericGuest != nil)
+	return v.ProtocolVersion == 4 || (v.canCreateVM() && v.GenericGuest != nil)
 }
 func genericStartupSelection() []byte {
 	raw, _ := json.Marshal(resourceguard.ComputeStartupSelection{ProtocolVersion: 1, IdentitySource: resourceguard.RuntimeComputeIdentitySource})

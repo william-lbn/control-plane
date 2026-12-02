@@ -40,11 +40,16 @@ func dsgaServicesSourceFixture(t *testing.T, mode string, action ...string) (con
 
 func dsgaServicesSourceFixtureWithNativeVersion(t *testing.T, mode string, version dsgaNativeBootstrapVersion, action ...string) (context.Context, *dsgaCreationBinding, *dsgaServicesTestAPI, *creationTestAPI, **core.Secret) {
 	t.Helper()
+	return dsgaServicesSourceFixtureWithProfile(t, mode, version, dsgaVMProfileV5Fixture(), action...)
+}
+
+func dsgaServicesSourceFixtureWithProfile(t *testing.T, mode string, version dsgaNativeBootstrapVersion, profile dsgaVMProfile, action ...string) (context.Context, *dsgaCreationBinding, *dsgaServicesTestAPI, *creationTestAPI, **core.Secret) {
+	t.Helper()
 	kind := "create_endpoint"
 	if len(action) > 0 {
 		kind = action[0]
 	}
-	ctx, _, _, f, _, binding, source := credentialSourceFixtureWithNativeVersion(t, dsgaVMProfileV5Fixture(), kind, version, false)
+	ctx, _, _, f, _, binding, source := credentialSourceFixtureWithNativeVersion(t, profile, kind, version, false)
 	if _, err := binding.prepareVM(ctx); err != nil {
 		t.Fatal(err)
 	}

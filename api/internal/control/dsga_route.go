@@ -170,6 +170,9 @@ func readManagedSQLRouteSource(ctx context.Context, k *kubeClient, in managedSQL
 		bootstrap.CheckReady(vm, cfg, false) != nil || managedSQLDigest(cfg.Data["config.json"]) != b.ConfigSHA256 || managedSQLDataDigest(cfg.Data) != b.SecretDataSHA256 {
 		return out, errManagedSQLPublish
 	}
+	if observeDSGACPUEntitlement(ctx, k, vm) != nil {
+		return out, errManagedSQLPublish
+	}
 	projection, err := adapter.DecodeManagedSQLConfiguration(cfg.Data["config.json"], b)
 	if err != nil {
 		return out, errManagedSQLPublish
@@ -485,7 +488,7 @@ func (binding *dsgaCreationBinding) publishInitializedSQLRoute(ctx context.Conte
 		}
 		return fresh, nil
 	}, func(ctx context.Context) error {
-		latest, e := current.server.loadDSGACreationBinding(ctx, current.operationID, current.workerID)
+		latest, _, e := current.originalReadyCompute(ctx)
 		if e != nil || latest.vmUID != current.vmUID || latest.configUID != current.configUID || latest.digest != current.digest {
 			return errManagedSQLPublish
 		}

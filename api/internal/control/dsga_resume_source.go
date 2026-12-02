@@ -57,7 +57,7 @@ func newDSGAResumePlan(p createPayload, previous dsgaCreationPlan, policy dsgaCr
 	if previous.validate(p) != nil || previous.Credentials.validate() != nil || !policy.RetainedCatalog ||
 		(previous.FlavorID != "" && policy.FlavorID != previous.FlavorID) ||
 		policy.postgresVersion() != previous.PostgresVersion || policy.Namespace != previous.Namespace ||
-		policy.Storage != previous.Storage || policy.VM.supply() == nil || policy.VM.ProtocolVersion != 5 {
+		policy.Storage != previous.Storage || policy.VM.supply() == nil || !policy.VM.canCreateVM() {
 		return dsgaCreationPlan{}, errDSGACreationPlan
 	}
 	next, err := newDSGACreationPlan(p, policy, now)

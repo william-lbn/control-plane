@@ -341,11 +341,18 @@ func (binding *dsgaCreationBinding) waitOriginalCompute(ctx context.Context) err
 		lastPhase = string(vm.Status.Phase)
 		switch lastPhase {
 		case "Running":
-			return nil
+			if err := observeDSGACPUEntitlement(ctx, current.server.kube, vm); err == nil {
+				return nil
+			} else if !errors.Is(err, errDSGAInitializationPending) {
+				return dsgaComputeWaitError(err, lastPhase, runnerReason)
+			}
+			runnerReason = "runner_cpu_entitlement_pending"
 		case "Failed", "Succeeded":
 			return vmWaitError{phase: lastPhase, runnerReason: current.observeStartupRunner(ctx, vm), cause: errors.New("original VM terminated before readiness")}
 		}
-		runnerReason = current.observeStartupRunner(ctx, vm)
+		if lastPhase != "Running" {
+			runnerReason = current.observeStartupRunner(ctx, vm)
+		}
 		if err := waitDSGAStartupPoll(ctx); err != nil {
 			return dsgaComputeWaitError(err, lastPhase, runnerReason)
 		}
@@ -434,7 +441,7 @@ func (binding *dsgaCreationBinding) probeOriginalSQL(ctx context.Context) error 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	for {
-		current, vm, err := binding.originalCompute(ctx)
+		current, vm, err := binding.originalReadyCompute(ctx)
 		if err != nil {
 			return err
 		}
@@ -474,7 +481,7 @@ func (binding *dsgaCreationBinding) probeOriginalSQL(ctx context.Context) error 
 			if !validDSGAComputeSQL(result, plan.PostgresVersion, p.EndpointType == "read_only") {
 				return errDSGACreationIdentity
 			}
-			latest, latestVM, err := current.originalCompute(ctx)
+			latest, latestVM, err := current.originalReadyCompute(ctx)
 			if err != nil {
 				return err
 			}
