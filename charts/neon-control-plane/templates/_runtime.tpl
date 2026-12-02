@@ -1,4 +1,10 @@
 {{- define "neonControl.runtimeEnv" -}}
+{{- with .Values.objectStorage.internalTLS }}
+{{- $gateway := default (printf "%s-s3" (include "neonControl.name" $)) $.Values.objectStorage.s3.gatewayService }}
+{{- if or (not (hasPrefix (printf "minio.%s.svc." $.Release.Namespace) .minioDNS)) (not (or (eq .s3DNS $gateway) (hasPrefix (printf "%s.%s.svc." $gateway $.Release.Namespace) .s3DNS))) (eq .caSecret .s3ServerSecret) }}
+{{- fail "Object trust requires the original MinIO and S3 Service DNS and separate public CA and server Secrets" }}
+{{- end }}
+{{- end }}
 {{- if or (and .Values.managedAuth.enabled (not .Values.managedAuth.labHTTP)) (and .Values.dataAPI.enabled (not .Values.dataAPI.labHTTP)) }}
 {{- if not (and .Values.branchRelayClientSecret .Values.api.cookieSecure) }}
 {{- fail "Branch relay TLS requires branchRelayClientSecret and api.cookieSecure" }}
@@ -66,6 +72,10 @@
 {{- end }}
 {{- end }}
 {{- if .Values.objectStorage.enabled }}
+{{- if .Values.objectStorage.internalTLS }}
+- {name: NEON_OBJECT_STORAGE_CA_FILE, value: /run/object-trust/ca.crt}
+- {name: NEON_OBJECT_STORAGE_SERVER_DNS, value: {{ .Values.objectStorage.internalTLS.minioDNS | quote }}}
+{{- end }}
 - {name: NEON_OBJECT_STORAGE_CONFIG_FILE, value: /run/product-storage/config.json}
 {{- if .Values.objectStorage.s3.enabled }}
 {{- if not (regexMatch "^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$" .Values.objectStorage.s3.origin) }}

@@ -110,7 +110,7 @@ func RunStorageGateway(ctx context.Context) error {
 	})
 	health := &http.Server{Addr: env("NEON_STORAGE_GATEWAY_HEALTH_BIND", ":8794"), Handler: healthMux, ReadHeaderTimeout: 5 * time.Second}
 	done := make(chan error, 2)
-	go func() { done <- public.ListenAndServe() }()
+	go func() { done <- serveStorageData(public) }()
 	go func() { done <- health.ListenAndServe() }()
 	select {
 	case <-ctx.Done():

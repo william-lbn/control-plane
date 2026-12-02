@@ -101,6 +101,9 @@ spec:
             - {name: functions-issuer, mountPath: /run/functions-issuer, readOnly: true}
             {{- end }}
             {{- if .Values.objectStorage.enabled }}
+            {{- if .Values.objectStorage.internalTLS }}
+            - {name: object-trust, mountPath: /run/object-trust, readOnly: true}
+            {{- end }}
             - {name: product-storage, mountPath: /run/product-storage, readOnly: true}
             {{- end }}
             - {name: credentials, mountPath: /run/neon-secrets, readOnly: true}
@@ -127,6 +130,9 @@ spec:
               - {key: artifact-tls.key, path: artifact-tls.key}
         {{- end }}
         {{- if .Values.objectStorage.enabled }}
+        {{- if .Values.objectStorage.internalTLS }}
+        - {name: object-trust, secret: {secretName: {{ .Values.objectStorage.internalTLS.caSecret | quote }}, items: [{key: ca.crt, path: ca.crt}]}}
+        {{- end }}
         - name: product-storage
           secret:
             secretName: {{ required "objectStorage.existingSecret is required" .Values.objectStorage.existingSecret }}

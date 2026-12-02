@@ -20,6 +20,12 @@
 {{- $authority := trimPrefix "https://" .consoleOrigin -}}
 {{- $config = replace "server_name _;" (printf "server_name _;\n    if ($http_host != \"%s\") { return 421; }" $authority) $config -}}
 {{- end -}}
+{{- $trust := .Values.objectStorage.internalTLS -}}
+{{- if and $trust .Values.objectStorage.enabled -}}
+{{- $upstream := default (printf "%s-s3" $name) $gateway -}}
+{{- $signed := printf "proxy_ssl_server_name on;\n      proxy_ssl_name %s;\n      proxy_ssl_verify on;\n      proxy_ssl_trusted_certificate /run/object-trust/ca.crt;\n      proxy_pass https://%s:8793; # storage-public-upstream" $trust.s3DNS $upstream -}}
+{{- $config = replace "proxy_pass http://neon-control-api:8788; # storage-public-upstream" $signed $config -}}
+{{- end -}}
 {{- if $gateway -}}
 {{- $config = replace "proxy_pass http://neon-control-api:8788; # storage-public-upstream" (printf "proxy_pass http://%s:8793; # storage-public-upstream" $gateway) $config -}}
 {{- end -}}
@@ -94,6 +100,9 @@ spec:
           resources: {{ toYaml .Values.web.resources | nindent 12 }}
           volumeMounts:
             - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+            {{- if $trust }}
+            - {name: object-trust, mountPath: /run/object-trust, readOnly: true}
+            {{- end }}
             - {name: temporary, mountPath: /tmp}
             {{- if $tls }}
             - {name: web-tls, mountPath: /run/neon-web-tls, readOnly: true}
@@ -103,6 +112,9 @@ spec:
           livenessProbe: {httpGet: {path: /healthz, port: {{ $portName }}{{ if $tls }}, scheme: HTTPS{{ end }}{{ if .Values.objectEntrances }}, httpHeaders: [{name: Host, value: {{ trimPrefix "https://" .Values.objectEntrances.consoleOrigin | quote }}}]{{ end }}}, periodSeconds: 15}
       volumes:
         - {name: config, configMap: {name: {{ $name }}-web}}
+        {{- if $trust }}
+        - {name: object-trust, secret: {secretName: {{ .Values.objectStorage.internalTLS.caSecret | quote }}, items: [{key: ca.crt, path: ca.crt}]}}
+        {{- end }}
         - {name: temporary, emptyDir: {sizeLimit: 64Mi}}
         {{- if $tls }}
         - name: web-tls

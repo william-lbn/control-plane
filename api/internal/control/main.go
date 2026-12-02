@@ -292,9 +292,13 @@ func runProcess(ctx context.Context, role processRole) error {
 		}
 	}
 	var storageHTTP *http.Server
-	if role != roleWorker && s3Origin() != "" && env("NEON_S3_LISTENER_ENABLED", "true") == "true" {
+	privateStorageTLS := os.Getenv("NEON_STORAGE_LISTENER_TLS_DIR") != ""
+	if role != roleWorker && (s3Origin() != "" || privateStorageTLS) && env("NEON_S3_LISTENER_ENABLED", "true") == "true" {
 		storageHTTP = &http.Server{Addr: env("NEON_S3_BIND", ":8793"), Handler: s.s3Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 150 * time.Second, WriteTimeout: 155 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
-		go func() { errCh <- storageHTTP.ListenAndServe() }()
+		if privateStorageTLS {
+			storageHTTP.Handler = s.storageGatewayHandler()
+		}
+		go func() { errCh <- serveStorageData(storageHTTP) }()
 	}
 	var functionsHTTP *http.Server
 	if role != roleWorker && s.functions != nil && functionPublicOrigin() != "" && !functionEdgeEnabled() {

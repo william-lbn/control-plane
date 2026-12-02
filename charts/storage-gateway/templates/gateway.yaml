@@ -1,5 +1,5 @@
 {{- $name := printf "%s-storage" .Release.Name | trunc 63 | trimSuffix "-" -}}
-{{- if not (regexMatch "^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$" .Values.image.reference) -}}{{- fail "Storage image must be pinned by sha256 digest" -}}{{- end -}}
+{{- if not (regexMatch "^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9][a-z0-9./_-]*@sha256:[a-f0-9]{64}$" .Values.image.reference) -}}{{- fail "Storage image must be pinned by sha256 digest" -}}{{- end -}}
 {{- if ne (int .Values.replicaCount) 1 -}}{{- fail "Storage replicaCount must be 1 until independent HA acceptance" -}}{{- end -}}
 {{- $metadata := required "restricted metadataSecret (database-url) required" .Values.metadataSecret -}}
 {{- $blob := required "dedicated blobSecret (config.json) required" .Values.blobSecret -}}
@@ -14,7 +14,7 @@
 {{- if not (regexMatch "^cp-[a-f0-9]{16}-credentials$" .) -}}{{- fail "endpoint Secret must be an exact owned cp-<16 hex>-credentials name" -}}{{- end -}}
 {{- end -}}
 {{- if ne (empty .Values.events.secret) (empty .Values.events.keyVersion) -}}{{- fail "event MAC Secret and version must be supplied together" -}}{{- end -}}
-{{- if and (not .Values.laboratory.allowHTTP) (or (not .Values.ingress.enabled) (ne .Values.service.type "ClusterIP")) -}}{{- fail "Storage requires TLS Ingress and private ClusterIP outside laboratory" -}}{{- end -}}
+{{- if and (not .Values.laboratory.allowHTTP) (or (not (or .Values.ingress.enabled .Values.internalTLS)) (ne .Values.service.type "ClusterIP")) -}}{{- fail "Storage requires a TLS ingress or native TLS listener and a private ClusterIP outside laboratory" -}}{{- end -}}
 {{- if .Values.ingress.enabled -}}
 {{- $host := required "Storage Ingress host required" .Values.ingress.host -}}
 {{- $_ := required "Storage Ingress TLS Secret required" .Values.ingress.tlsSecret -}}
@@ -76,6 +76,13 @@ spec:
           env:
             - {name: NEON_STORAGE_DATABASE_URL_FILE, value: /run/storage/metadata/database-url}
             - {name: NEON_OBJECT_STORAGE_CONFIG_FILE, value: /run/storage/blob/config.json}
+            {{- if .Values.internalTLS }}
+            - {name: NEON_OBJECT_STORAGE_CA_FILE, value: /run/object-trust/ca.crt}
+            - {name: NEON_OBJECT_STORAGE_SERVER_DNS, value: {{ .Values.internalTLS.minioDNS | quote }}}
+            {{- end }}
+            {{- if .Values.internalTLS }}
+            - {name: NEON_STORAGE_LISTENER_TLS_DIR, value: /run/object-listener}
+            {{- end }}
             - {name: NEON_BACKEND_CREDENTIAL_KEYS_FILE, value: /run/storage/backend/keys.json}
             - {name: NEON_STORAGE_SIGNING_KEY_FILE, value: /run/storage/capability/signing-key}
             - {name: NEON_KUBE_NAMESPACE, value: {{ .Release.Namespace | quote }}}
@@ -103,6 +110,12 @@ spec:
           resources: {{ toYaml .Values.resources | nindent 12 }}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts:
+            {{- if .Values.internalTLS }}
+            - {name: object-trust, mountPath: /run/object-trust, readOnly: true}
+            {{- end }}
+            {{- if .Values.internalTLS }}
+            - {name: object-listener, mountPath: /run/object-listener, readOnly: true}
+            {{- end }}
             - {name: metadata, mountPath: /run/storage/metadata, readOnly: true}
             - {name: blob, mountPath: /run/storage/blob, readOnly: true}
             - {name: backend, mountPath: /run/storage/backend, readOnly: true}
@@ -115,6 +128,12 @@ spec:
             - {name: events, mountPath: /run/storage/events, readOnly: true}
             {{- end }}
       volumes:
+        {{- if .Values.internalTLS }}
+        - {name: object-trust, secret: {secretName: {{ .Values.internalTLS.caSecret | quote }}, items: [{key: ca.crt, path: ca.crt}]}}
+        {{- end }}
+        {{- if .Values.internalTLS }}
+        - {name: object-listener, secret: {secretName: {{ .Values.internalTLS.serverSecret | quote }}, defaultMode: 288, items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]}}
+        {{- end }}
         - name: metadata
           secret: {secretName: {{ $metadata | quote }}, defaultMode: 0440, items: [{key: database-url, path: database-url}]}
         - name: blob
@@ -175,4 +194,7 @@ spec:
             pathType: Prefix
             backend: {service: {name: {{ $name }}, port: {name: http}}}
     {{- end }}
+{{- end }}
+{{- if and .Values.internalTLS (or .Values.laboratory.allowHTTP (ne .Values.service.type "ClusterIP") .Values.ingress.enabled) }}
+{{- fail "Private storage listener TLS requires a ClusterIP with a separately verified HTTPS ingress upstream" }}
 {{- end }}

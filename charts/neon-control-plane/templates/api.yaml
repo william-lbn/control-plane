@@ -59,7 +59,7 @@ spec:
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           ports:
             - {name: http, containerPort: 8788}
-            {{- if and .Values.objectStorage.enabled .Values.objectStorage.s3.enabled .Values.objectStorage.s3.apiListenerEnabled }}
+            {{- if and .Values.objectStorage.enabled (or .Values.objectStorage.s3.enabled .Values.objectStorage.internalTLS) .Values.objectStorage.s3.apiListenerEnabled }}
             - {name: s3, containerPort: 8793}
             {{- end }}
             {{- if and .Values.functions.enabled .Values.functions.publicHTTP.enabled }}
@@ -90,6 +90,9 @@ spec:
             {{- end }}
             {{- if .Values.objectStorage.enabled }}
             - {name: NEON_STORAGE_BUFFER_DIR, value: /run/object-buffer}
+            {{- if and .Values.objectStorage.internalTLS .Values.objectStorage.s3.apiListenerEnabled }}
+            - {name: NEON_STORAGE_LISTENER_TLS_DIR, value: /run/object-listener}
+            {{- end }}
             {{- end }}
             {{- if .Values.aiGateway.enabled }}
             - {name: NEON_AI_CONFIG_FILE, value: /run/ai-config/config.json}
@@ -123,7 +126,13 @@ spec:
             {{- include "neonControl.functionsMounts" . | nindent 12 }}
             {{- include "neonControl.functionEdgeBrokerMounts" . | nindent 12 }}
             {{- if .Values.objectStorage.enabled }}
+            {{- if .Values.objectStorage.internalTLS }}
+            - {name: object-trust, mountPath: /run/object-trust, readOnly: true}
+            {{- end }}
             - {name: product-storage, mountPath: /run/product-storage, readOnly: true}
+            {{- if and .Values.objectStorage.internalTLS .Values.objectStorage.s3.apiListenerEnabled }}
+            - {name: object-listener, mountPath: /run/object-listener, readOnly: true}
+            {{- end }}
             - {name: product-storage-buffer, mountPath: /run/object-buffer}
             {{- end }}
             - {name: credentials, mountPath: /run/neon-secrets, readOnly: true}
@@ -176,11 +185,17 @@ spec:
         {{- include "neonControl.functionsVolumes" . | nindent 8 }}
         {{- include "neonControl.functionEdgeBrokerVolumes" . | nindent 8 }}
         {{- if .Values.objectStorage.enabled }}
+        {{- if .Values.objectStorage.internalTLS }}
+        - {name: object-trust, secret: {secretName: {{ .Values.objectStorage.internalTLS.caSecret | quote }}, items: [{key: ca.crt, path: ca.crt}]}}
+        {{- end }}
         - name: product-storage
           secret:
             secretName: {{ required "objectStorage.existingSecret is required" .Values.objectStorage.existingSecret }}
             defaultMode: 0440
             items: [{key: config.json, path: config.json}]
+        {{- if and .Values.objectStorage.internalTLS .Values.objectStorage.s3.apiListenerEnabled }}
+        - {name: object-listener, secret: {secretName: {{ .Values.objectStorage.internalTLS.s3ServerSecret | quote }}, defaultMode: 288, items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]}}
+        {{- end }}
         - name: product-storage-buffer
           emptyDir: {sizeLimit: {{ printf "%dMi" (int64 .Values.objectStorage.capacity.bufferMiB) | quote }}}
         {{- end }}
@@ -205,7 +220,7 @@ metadata:
 spec:
   selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api}
   ports: [{name: http, port: 8788, targetPort: http}]
-{{- if and .Values.objectStorage.enabled .Values.objectStorage.s3.enabled .Values.objectStorage.s3.apiListenerEnabled }}
+{{- if and .Values.objectStorage.enabled (or .Values.objectStorage.s3.enabled .Values.objectStorage.internalTLS) .Values.objectStorage.s3.apiListenerEnabled }}
 ---
 apiVersion: v1
 kind: Service
@@ -214,13 +229,13 @@ metadata:
   labels:
     {{- include "neonControl.labels" . | nindent 4 }}
 spec:
-  type: {{ .Values.objectStorage.s3.serviceType }}
+  type: {{ ternary .Values.objectStorage.s3.serviceType "ClusterIP" .Values.objectStorage.s3.enabled }}
   selector: {app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: api}
   ports:
     - name: s3
       port: 8793
       targetPort: s3
-      {{- if eq .Values.objectStorage.s3.serviceType "NodePort" }}
+      {{- if and .Values.objectStorage.s3.enabled (eq .Values.objectStorage.s3.serviceType "NodePort") }}
       nodePort: {{ .Values.objectStorage.s3.nodePort }}
       {{- end }}
 {{- end }}

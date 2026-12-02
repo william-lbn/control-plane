@@ -61,6 +61,15 @@ func loadStorageBlobs() (*storageBlobs, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	if filename := os.Getenv("NEON_OBJECT_STORAGE_CA_FILE"); filename != "" {
+		if u.Scheme != "https" || config.LabHTTP || os.Getenv("NEON_OBJECT_STORAGE_SERVER_DNS") != u.Hostname() {
+			return nil, errors.New("private object storage CA requires the original HTTPS service name")
+		}
+		transport.TLSClientConfig, err = storageClientTLS(filename)
+		if err != nil {
+			return nil, err
+		}
+	}
 	transport.ResponseHeaderTimeout = 30 * time.Second
 	transport.MaxConnsPerHost = 16
 	client, err := minio.New(u.Host, &minio.Options{Creds: credentials.NewStaticV4(config.AccessKey, config.SecretKey, ""), Secure: u.Scheme == "https", Region: config.Region, Transport: transport, BucketLookup: minio.BucketLookupPath})

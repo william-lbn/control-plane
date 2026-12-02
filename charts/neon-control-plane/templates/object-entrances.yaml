@@ -19,6 +19,8 @@
 {{- end -}}
 {{- $_ := set $ports (toString .nodePort) true -}}
 {{- $upstream := "minio:9001" -}}
+{{- $trust := $.Values.objectStorage.internalTLS -}}
+{{- $peer := "" -}}
 {{- if $s3 -}}
 {{- $storage := $.Values.objectStorage -}}
 {{- if not (and $storage.enabled $storage.s3.enabled (eq $storage.s3.origin .origin) (eq $storage.s3.serviceType "ClusterIP") (not $storage.s3.labHTTP)) -}}
@@ -26,14 +28,16 @@
 {{- end -}}
 {{- $service := default (printf "%s-s3" (include "neonControl.name" $)) (include "neonControl.storageGatewayService" $) -}}
 {{- $upstream = printf "%s:8793" $service -}}
+{{- if $trust }}{{- $peer = $trust.s3DNS }}{{- end }}
 {{- else -}}
+{{- if $trust }}{{- $peer = $trust.minioDNS }}{{- end }}
 {{- $s3origin := dig "s3" "origin" "" $entries -}}
 {{- $s3host := regexReplaceAll ":[0-9]+$" (trimPrefix "https://" $s3origin) "" -}}
 {{- if or (eq $host $consoleHost) (eq $host $s3host) -}}
 {{- fail "MinIO management needs a separate cookie hostname from Console and S3" -}}
 {{- end -}}
 {{- end -}}
-{{- $nginx := tpl ($.Files.Get "files/object-entrance.conf") (dict "entry" . "s3" $s3 "upstream" $upstream "authority" $authority "capacity" $.Values.objectStorage.capacity) }}
+{{- $nginx := tpl ($.Files.Get "files/object-entrance.conf") (dict "entry" . "s3" $s3 "upstream" $upstream "peer" $peer "authority" $authority "capacity" $.Values.objectStorage.capacity) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -85,9 +89,15 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
             - {name: tls, mountPath: /run/entry-tls, readOnly: true}
+            {{- if $trust }}
+            - {name: object-trust, mountPath: /run/object-trust, readOnly: true}
+            {{- end }}
             - {name: temporary, mountPath: /tmp}
       volumes:
         - {name: config, configMap: {name: {{ $name }}}}
+        {{- if $trust }}
+        - {name: object-trust, secret: {secretName: {{ $trust.caSecret | quote }}, items: [{key: ca.crt, path: ca.crt}]}}
+        {{- end }}
         - {name: temporary, emptyDir: {sizeLimit: 64Mi}}
         - name: tls
           secret: {secretName: {{ .tlsSecret | quote }}, defaultMode: 288, items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]}
