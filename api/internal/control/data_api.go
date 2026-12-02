@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/william-lbn/control-plane/api/internal/dataapi"
 )
@@ -45,11 +44,10 @@ var digestImage = regexp.MustCompile(`^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64
 var dataBranchID = regexp.MustCompile(`^br_[a-f0-9]{16}$`)
 var dataSchema = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
-// The first native Driver explicitly requires the lab transport profile.
-// It does not advertise a production TLS gate while its Pod and relay use HTTP.
 func dataAPIEnabled() bool {
 	_, err := backendRuntimeHostnames("NEON_DATA_API_RUNTIME_HOSTNAMES")
-	return err == nil && os.Getenv("NEON_DATA_API_ENABLED") == "true" && os.Getenv("NEON_DATA_API_LAB_HTTP") == "true" &&
+	transport := os.Getenv("NEON_DATA_API_LAB_HTTP") == "true" || (branchRelayTLSConfigured() && os.Getenv("NEON_DATA_API_VERIFY_WRITER_TLS") == "true" && os.Getenv("NEON_PG_TLS_MODE") == "verify-full" && os.Getenv("NEON_DATA_API_WRITER_CA_SECRET") != "")
+	return err == nil && os.Getenv("NEON_DATA_API_ENABLED") == "true" && transport &&
 		digestImage.MatchString(os.Getenv("NEON_DATA_API_GATEWAY_IMAGE")) && digestImage.MatchString(os.Getenv("NEON_DATA_API_POSTGREST_IMAGE"))
 }
 func dataAPIName(branch string) string  { return "neon-da-" + strings.TrimPrefix(branch, "br_") }
@@ -475,7 +473,11 @@ func (s *server) dataAPIRelay(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	target, _ := url.Parse("http://" + dataAPIName(branch) + "." + s.kube.namespace + ".svc.cluster.local:9080")
+	target, transport, err := branchRelayTarget(dataAPIName(branch), s.kube.namespace, "9080", "NEON_DATA_API_LAB_HTTP", 16)
+	if err != nil {
+		fail(w, r, 503, "data_api_unavailable", "Branch Data API transport unavailable")
+		return
+	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		authorization := pr.In.Header.Get("Authorization")
 		pr.SetURL(target)
@@ -483,7 +485,7 @@ func (s *server) dataAPIRelay(w http.ResponseWriter, r *http.Request) {
 		pr.Out.Header.Set("Authorization", authorization)
 		pr.Out.Header.Del("Cookie")
 		pr.Out.Header.Del("Proxy-Authorization")
-	}, Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: 130 * time.Second, MaxConnsPerHost: 16, DisableKeepAlives: true},
+	}, Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
 			fail(w, r, 503, "data_api_unavailable", "Data API runtime unavailable")
 		}}

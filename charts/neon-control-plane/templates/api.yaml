@@ -104,6 +104,9 @@ spec:
             - {name: NEON_S3_LISTENER_ENABLED, value: {{ .Values.objectStorage.s3.apiListenerEnabled | quote }}}
             {{- include "neonControl.functionEdgeBrokerEnv" . | nindent 12 }}
           volumeMounts:
+            {{- if or (and .Values.managedAuth.enabled (not .Values.managedAuth.labHTTP)) (and .Values.dataAPI.enabled (not .Values.dataAPI.labHTTP)) }}
+            - {name: branch-relay-client, mountPath: /run/branch-relay-client, readOnly: true}
+            {{- end }}
             {{- if .Values.billing.enabled }}
             - {name: billing, mountPath: /run/billing, readOnly: true}
             {{- end }}
@@ -134,6 +137,13 @@ spec:
           readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3}
           livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15, timeoutSeconds: 3, failureThreshold: 3}
       volumes:
+        {{- if or (and .Values.managedAuth.enabled (not .Values.managedAuth.labHTTP)) (and .Values.dataAPI.enabled (not .Values.dataAPI.labHTTP)) }}
+        - name: branch-relay-client
+          secret:
+            secretName: {{ .Values.branchRelayClientSecret | quote }}
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}, {key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        {{- end }}
         {{- if .Values.billing.enabled }}
         - name: billing
           secret:

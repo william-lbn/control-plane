@@ -1,4 +1,10 @@
 {{- define "neonControl.runtimeEnv" -}}
+{{- if or (and .Values.managedAuth.enabled (not .Values.managedAuth.labHTTP)) (and .Values.dataAPI.enabled (not .Values.dataAPI.labHTTP)) }}
+{{- if not (and .Values.branchRelayClientSecret .Values.api.cookieSecure) }}
+{{- fail "Branch relay TLS requires branchRelayClientSecret and api.cookieSecure" }}
+{{- end }}
+- {name: NEON_BRANCH_RELAY_CLIENT_DNS, value: {{ printf "%s-api.%s.svc.cluster.local" (include "neonControl.name" .) .Release.Namespace | quote }}}
+{{- end }}
 {{- if .Values.realtime.enabled }}
 {{- if not (and .Values.backendCredentials.enabled .Values.worker.enabled) }}
 {{- fail "Realtime requires Backend credentials and a separated Worker" }}
@@ -85,14 +91,14 @@
 - {name: NEON_AUTH_MAIL_ENABLED, value: 'true'}
 - {name: NEON_AUTH_MAIL_SECRET, value: {{ required "Auth mail requires managedAuth.mail.existingSecret" .Values.managedAuth.mail.existingSecret | quote }}}
 {{- end }}
-{{- if or (not .Values.managedAuth.labHTTP) (not .Values.managedAuth.publicOrigin) }}
-{{- fail "Managed Auth v1 requires explicit managedAuth.labHTTP and publicOrigin; trusted TLS has not passed" }}
+{{- if or (not .Values.managedAuth.publicOrigin) (and (not .Values.managedAuth.labHTTP) (not (hasPrefix "https://" .Values.managedAuth.publicOrigin))) }}
+{{- fail "Managed Auth requires a public origin; branch relay TLS requires an HTTPS origin" }}
 {{- end }}
 {{- if or (not .Values.managedAuth.pgCASecret) (not .Values.managedAuth.pgServerName) }}
 {{- fail "Managed Auth requires an explicit SQL CA Secret and certificate DNS identity" }}
 {{- end }}
 - {name: NEON_AUTH_ENABLED, value: 'true'}
-- {name: NEON_AUTH_LAB_HTTP, value: 'true'}
+- {name: NEON_AUTH_LAB_HTTP, value: {{ .Values.managedAuth.labHTTP | quote }}}
 - {name: NEON_AUTH_RUNTIME_IMAGE, value: {{ .Values.managedAuth.runtimeImage | quote }}}
 {{- with .Values.managedAuth.runtimeHostnames }}
 - {name: NEON_AUTH_RUNTIME_HOSTNAMES, value: {{ join "," . | quote }}}
@@ -106,8 +112,8 @@
 {{- fail "Historical branch restore requires api.creationEnabled" }}
 {{- end }}
 {{- if .Values.dataAPI.enabled }}
-{{- if not .Values.dataAPI.labHTTP }}
-{{- fail "Data API native Driver v1 requires explicit dataAPI.labHTTP; trusted TLS has not passed" }}
+{{- if and (not .Values.dataAPI.labHTTP) (not .Values.dataAPI.verifyWriterTLS) }}
+{{- fail "Data API branch relay TLS requires dataAPI.verifyWriterTLS" }}
 {{- end }}
 - {name: NEON_DATA_API_ENABLED, value: 'true'}
 {{- if .Values.dataAPI.verifyWriterTLS }}
@@ -117,7 +123,7 @@
 - {name: NEON_DATA_API_VERIFY_WRITER_TLS, value: 'true'}
 - {name: NEON_DATA_API_WRITER_CA_SECRET, value: {{ required "Data API Writer verification requires api.pgCASecret" .Values.api.pgCASecret | quote }}}
 {{- end }}
-- {name: NEON_DATA_API_LAB_HTTP, value: 'true'}
+- {name: NEON_DATA_API_LAB_HTTP, value: {{ .Values.dataAPI.labHTTP | quote }}}
 - {name: NEON_DATA_API_GATEWAY_IMAGE, value: {{ .Values.dataAPI.gatewayImage | quote }}}
 - {name: NEON_DATA_API_POSTGREST_IMAGE, value: {{ .Values.dataAPI.postgrestImage | quote }}}
 {{- with .Values.dataAPI.runtimeHostnames }}

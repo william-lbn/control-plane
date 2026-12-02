@@ -91,6 +91,8 @@ functions:
   existingIssuerSecret: ''
   proxyCASecret: ''
   proxyCAKey: ca.crt
+# Site-owned relay client key, certificate and backend server CA for mTLS.
+branchRelayClientSecret: ''
 managedAuth:
   enabled: false
   # Hostname labels of nodes with the trusted Auth runtime artifact available.
@@ -115,7 +117,7 @@ managedAuth:
     existingClaim: ''
     storageClass: ''
     storageSize: 512Mi
-  # Version 1 requires the explicit lab HTTP profile. It is not a trusted TLS gate.
+  # Explicitly opt into plaintext branch transport on a laboratory site.
   labHTTP: false
   runtimeImage: ''
   # Exact browser-facing origin; no path, trailing slash, wildcard or credentials.
@@ -135,8 +137,8 @@ realtime:
   sourceLimit: 0
 dataAPI:
   enabled: false
-  # Native Driver v1 requires this explicit development transport exception.
-  # It does not satisfy the trusted TLS production gate.
+  # Explicit laboratory override for the control relay to the branch gateway.
+  # Leave disabled for the site-managed mutual TLS profile.
   labHTTP: false
   gatewayImage: ''
   postgrestImage: ''

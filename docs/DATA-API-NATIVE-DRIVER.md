@@ -7,10 +7,10 @@ branch authentication gateway and pinned PostgREST runtime implement a native
 Data API lifecycle. This increment does not implement Managed Auth, dynamic
 provider discovery, RPC, views, partitioned tables, HA or production TLS.
 
-The Driver is disabled by default. The first transport profile requires
-`dataAPI.enabled=true` **and** `dataAPI.labHTTP=true`. Setting those values is
-an explicit development exception, not a production qualification. Each branch
-uses one two-container Deployment; idle Compute can suspend independently.
+The Driver is disabled by default. To enable it with authenticated TLS, set
+`dataAPI.enabled=true`, `dataAPI.labHTTP=false`, and configure the branch
+certificates below. Existing development installations can explicitly select
+`dataAPI.labHTTP=true`. Each branch uses one two-container Deployment.
 
 Set `dataAPI.verifyWriterTLS=true` to verify the PostgREST connection to the
 branch Writer. Set `api.pgTLSMode=verify-full`, `api.proxyHost` to the SQL
@@ -23,6 +23,35 @@ Proxy address can preserve the certificate name with the operator-provided
 normal disable and re-enable to issue and verify a new immutable generation.
 The public Console listener, control relay to the branch gateway, and in-Pod
 loopback to PostgREST each have their own transport configuration.
+
+### Control relay to the branch service
+
+Set `api.cookieSecure=true` and use the site's trusted public HTTPS origin.
+For Managed Auth, set `managedAuth.enabled=true`, `managedAuth.labHTTP=false`,
+`managedAuth.publicOrigin` to the exact original HTTPS origin, and supply the
+existing SQL CA/name inputs. Data API requires `dataAPI.verifyWriterTLS=true`
+in this profile. Both services require their digest-pinned images.
+
+The site certificate administrator provisions these Secrets in the namespace
+where the release runs. Supply public trust anchors and leaf keys only.
+
+| Holder | Secret and projected keys | Certificate identity |
+| --- | --- | --- |
+| Control API | `branchRelayClientSecret` containing `ca.crt` (branch service CA), `tls.crt`, `tls.key` | ClientAuth, one exact DNS SAN `<control-name>-api.<namespace>.svc.cluster.local` |
+| Managed Auth | `neon-auth-<branch-suffix>-relay-tls` containing `tls.crt`, `tls.key`, `client-ca.crt` (relay client CA) | ServerAuth, one exact DNS SAN `neon-auth-<branch-suffix>.<namespace>.svc.cluster.local` |
+| Data API gateway | `neon-da-<branch-suffix>-relay-tls` with the same key names and a distinct leaf/key | ServerAuth, one exact DNS SAN `neon-da-<branch-suffix>.<namespace>.svc.cluster.local` |
+
+The branch suffix is the original branch ID without `br_`. The release name
+helper supplies `<control-name>`. Each workload sees its own leaf key. The relay
+uses TLS 1.3 on the existing ClusterIP ports (9082 for Auth and 9080 for
+Data API). A missing certificate, foreign name or untrusted CA closes that
+connection. Applications still need the original branch session or JWT.
+Rotate trust with overlapping CA bundles, issue new leaf certificates with
+the same assigned identities, and roll the branch workloads to reload their
+listener certificates. A branch moving from HTTP to TLS needs its normal
+disable/enable lifecycle and new immutable generation. The public browser
+certificate, relay client certificate and SQL Proxy CA have separate owners
+and uses. Verify each hop against the original branch on the product site.
 
 ## 2. Architecture
 

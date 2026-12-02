@@ -7,6 +7,7 @@
     "service"
   ],
   "properties": {
+    "branchRelayClientSecret": {"type":"string","maxLength":253},
     "worker": {
       "type": "object",
       "required": [
@@ -222,9 +223,6 @@
           },
           "then": {
             "properties": {
-              "labHTTP": {
-                "const": true
-              },
               "gatewayImage": {
                 "pattern": "^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}$"
               },
@@ -495,9 +493,6 @@
           },
           "then": {
             "properties": {
-              "labHTTP": {
-                "const": true
-              },
               "runtimeImage": {
                 "pattern": "^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}$"
               },

@@ -66,7 +66,7 @@ func (s *server) reserveManagedAuth(ctx context.Context, p managedAuthPayload) e
 			return err
 		}
 	}
-	configValue := record{"version": 1, "branchID": p.BranchID, "baseURL": managedAuthBase(p.BranchID), "databaseURL": dsn.String(), "databaseTLS": record{"caFile": "/run/auth-ca/ca.crt", "serverName": env("NEON_AUTH_PG_SERVER_NAME", "")}, "secret": authSecret, "trustedOrigins": p.Spec.AllowedOrigins, "allowLabHTTP": true, "requireEmailVerification": p.Spec.RequireEmailVerification, "emailOTPEnabled": p.Spec.EmailOTPEnabled, "magicLinkEnabled": p.Spec.MagicLinkEnabled, "magicLinkExpiresIn": p.Spec.MagicLinkExpiresIn, "magicLinkAllowRegistration": p.Spec.MagicLinkAllowRegistration, "twoFactorEnabled": p.Spec.TwoFactorEnabled, "adminEnabled": p.Spec.AdminEnabled, "organizationEnabled": p.Spec.OrganizationEnabled}
+	configValue := record{"version": 1, "branchID": p.BranchID, "baseURL": managedAuthBase(p.BranchID), "databaseURL": dsn.String(), "databaseTLS": record{"caFile": "/run/auth-ca/ca.crt", "serverName": env("NEON_AUTH_PG_SERVER_NAME", "")}, "secret": authSecret, "trustedOrigins": p.Spec.AllowedOrigins, "allowLabHTTP": os.Getenv("NEON_AUTH_LAB_HTTP") == "true", "requireEmailVerification": p.Spec.RequireEmailVerification, "emailOTPEnabled": p.Spec.EmailOTPEnabled, "magicLinkEnabled": p.Spec.MagicLinkEnabled, "magicLinkExpiresIn": p.Spec.MagicLinkExpiresIn, "magicLinkAllowRegistration": p.Spec.MagicLinkAllowRegistration, "twoFactorEnabled": p.Spec.TwoFactorEnabled, "adminEnabled": p.Spec.AdminEnabled, "organizationEnabled": p.Spec.OrganizationEnabled}
 	selected, _, err := s.selectedManagedAuthIntegrations(ctx, p)
 	if err != nil {
 		return err
@@ -348,6 +348,15 @@ func managedAuthDeployment(p managedAuthPayload, namespace string, enable bool) 
 			"volumes":    []any{record{"name": "config", "secret": record{"secretName": p.SecretRef, "defaultMode": 0440, "items": []any{record{"key": "config.json", "path": "config.json"}}}}, record{"name": "ca", "secret": record{"secretName": env("NEON_AUTH_PG_CA_SECRET", ""), "defaultMode": 0440, "items": []any{record{"key": env("NEON_AUTH_PG_CA_KEY", "ca.crt"), "path": "ca.crt"}}}}, record{"name": "tmp", "emptyDir": record{"sizeLimit": "16Mi"}}},
 		}}}}
 	pod := nested(deployment, "spec", "template", "spec").(map[string]any)
+	if addBranchRelayTLS(pod, managedAuthName(p.BranchID), "NEON_AUTH_LAB_HTTP") {
+		// kubelet HTTP probes cannot present the dedicated relay client certificate.
+		c := pod["containers"].([]any)[0].(record)
+		for _, probe := range []string{"readinessProbe", "livenessProbe"} {
+			config := c[probe].(record)
+			delete(config, "httpGet")
+			config["tcpSocket"] = record{"port": "auth"}
+		}
+	}
 	applyBackendRuntimeHostnames(pod, hostnames)
 	if managedAuthMailConfigured() {
 		container := pod["containers"].([]any)[0].(map[string]any)
