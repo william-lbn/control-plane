@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/william-lbn/control-plane/api/internal/branchrelay"
 	"github.com/william-lbn/control-plane/api/internal/dataapi"
 )
 
@@ -77,7 +78,16 @@ func main() {
 	health := &http.Server{Addr: healthBind, Handler: gateway.HealthHandler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
 	failures := make(chan error, 2)
-	go func() { failures <- server.ListenAndServe() }()
+	if peer := os.Getenv("NEON_BRANCH_RELAY_CLIENT_DNS"); peer != "" {
+		server.TLSConfig, err = branchrelay.ServerTLS(branchrelay.ServerDir, peer)
+		if err != nil {
+			logger.Error("Data API branch listener trust unavailable")
+			os.Exit(1)
+		}
+		go func() { failures <- server.ListenAndServeTLS("", "") }()
+	} else {
+		go func() { failures <- server.ListenAndServe() }()
+	}
 	go func() { failures <- health.ListenAndServe() }()
 	failed := false
 	select {

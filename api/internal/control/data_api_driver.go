@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -483,7 +484,18 @@ func dataAPIDeployment(p dataAPIPayload, namespace string, enable bool) (map[str
 							"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/readyz", "port": "health"}, "periodSeconds": 5}, "livenessProbe": map[string]any{"httpGet": map[string]any{"path": "/healthz", "port": "health"}, "periodSeconds": 15}},
 						postgrest,
 					}, "volumes": []any{authVolume, sqlVolume, map[string]any{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": "16Mi"}}}}}}}
-	applyBackendRuntimeHostnames(nested(deployment, "spec", "template", "spec").(map[string]any), hostnames)
+	pod := nested(deployment, "spec", "template", "spec").(map[string]any)
+	addBranchRelayTLS(pod, name, "NEON_DATA_API_LAB_HTTP")
+	if os.Getenv("NEON_DATA_API_VERIFY_WRITER_TLS") == "true" {
+		secret := os.Getenv("NEON_DATA_API_WRITER_CA_SECRET")
+		if secret == "" || os.Getenv("NEON_PG_TLS_MODE") != "verify-full" {
+			return nil, errors.New("Data API Writer CA unavailable")
+		}
+		pod["volumes"] = append(pod["volumes"].([]any), record{"name": "writer-ca", "secret": record{"secretName": secret,
+			"defaultMode": 0440, "items": []any{record{"key": "ca.crt", "path": "ca.crt"}}}})
+		postgrest["volumeMounts"] = append(postgrest["volumeMounts"].([]any), record{"name": "writer-ca", "mountPath": "/run/data-api-writer-ca", "readOnly": true})
+	}
+	applyBackendRuntimeHostnames(pod, hostnames)
 	return deployment, nil
 }
 func (s *server) reconcileDataAPIWorkload(ctx context.Context, p dataAPIPayload, enable bool) error {
@@ -495,6 +507,11 @@ func (s *server) reconcileDataAPIWorkload(ctx context.Context, p dataAPIPayload,
 	service := map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": name, "labels": dataAPILabels(p)},
 		"spec": map[string]any{"type": "ClusterIP", "selector": map[string]string{"neon-control/data-api": p.BranchID}, "ports": []any{map[string]any{"name": "data", "port": 9080, "targetPort": "data"}}}}
 	if enable {
+		if os.Getenv("NEON_DATA_API_VERIFY_WRITER_TLS") == "true" {
+			if err := s.checkDataAPIWriterSecret(ctx, p); err != nil {
+				return err
+			}
+		}
 		if _, err := s.kube.createOwned(ctx, "service", service, p.ProjectID, p.EndpointID); err != nil {
 			return err
 		}

@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { branchAuthListener } from "./relay.ts";
 import { createSecureContext } from "node:tls";
 import { toNodeHandler } from "better-auth/node";
 import pg from "pg";
@@ -58,7 +58,7 @@ const allowed = new Set([
       ]
     : []),
 ]);
-const server = createServer(async (req, res) => {
+const server = branchAuthListener(async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const path = (req.url || "").split("?")[0];
   if (path === "/readyz" || path === "/livez") {
@@ -93,7 +93,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(503).end('{"error":"auth_runtime_unavailable"}');
     else res.destroy();
   }
-});
+}, process.env.NEON_BRANCH_RELAY_CLIENT_DNS, config.allowLabHTTP);
 server.requestTimeout = 130000;
 server.headersTimeout = 10000;
 server.listen(9082, "0.0.0.0");

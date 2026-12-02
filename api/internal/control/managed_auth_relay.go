@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 )
 
 var managedAuthRelaySlots = make(chan struct{}, 32)
@@ -249,7 +248,11 @@ func (s *server) managedAuthRelay(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16384)
-	target, _ := url.Parse("http://" + managedAuthName(branch) + "." + s.kube.namespace + ".svc.cluster.local:9082")
+	target, transport, err := branchRelayTarget(managedAuthName(branch), s.kube.namespace, "9082", "NEON_AUTH_LAB_HTTP", 8)
+	if err != nil {
+		fail(w, r, 503, "auth_unavailable", "Branch Auth transport unavailable")
+		return
+	}
 	base, _ := url.Parse(managedAuthBase(branch))
 	cookieAllowed := func(name string) bool {
 		base := strings.TrimPrefix(name, "__Secure-")
@@ -273,7 +276,7 @@ func (s *server) managedAuthRelay(w http.ResponseWriter, r *http.Request) {
 		}
 		pr.Out.Header.Set("X-Forwarded-Host", base.Host)
 		pr.Out.Header.Set("X-Forwarded-Proto", base.Scheme)
-	}, Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: 130 * time.Second, MaxConnsPerHost: 8, DisableKeepAlives: true},
+	}, Transport: transport,
 		ModifyResponse: func(response *http.Response) error {
 			for name := range response.Header {
 				if strings.HasPrefix(strings.ToLower(name), "access-control-") {

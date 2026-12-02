@@ -62,7 +62,7 @@ func managedAuthBase(branch string) string {
 }
 func managedAuthEnabled() bool {
 	_, err := backendRuntimeHostnames("NEON_AUTH_RUNTIME_HOSTNAMES")
-	return err == nil && os.Getenv("NEON_AUTH_ENABLED") == "true" && os.Getenv("NEON_AUTH_LAB_HTTP") == "true" && digestImage.MatchString(os.Getenv("NEON_AUTH_RUNTIME_IMAGE")) && validAuthOrigin(os.Getenv("NEON_AUTH_PUBLIC_ORIGIN")) && managedAuthSQLTrustConfigured()
+	return err == nil && os.Getenv("NEON_AUTH_ENABLED") == "true" && (os.Getenv("NEON_AUTH_LAB_HTTP") == "true" || branchRelayTLSConfigured()) && digestImage.MatchString(os.Getenv("NEON_AUTH_RUNTIME_IMAGE")) && validAuthOrigin(os.Getenv("NEON_AUTH_PUBLIC_ORIGIN")) && managedAuthSQLTrustConfigured()
 }
 
 func backendRuntimeHostnames(name string) ([]string, error) {

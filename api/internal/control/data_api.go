@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -16,7 +17,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/william-lbn/control-plane/api/internal/dataapi"
 )
@@ -44,11 +44,10 @@ var digestImage = regexp.MustCompile(`^[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64
 var dataBranchID = regexp.MustCompile(`^br_[a-f0-9]{16}$`)
 var dataSchema = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
-// The first native Driver explicitly requires the lab transport profile.
-// It does not advertise a production TLS gate while its Pod and relay use HTTP.
 func dataAPIEnabled() bool {
 	_, err := backendRuntimeHostnames("NEON_DATA_API_RUNTIME_HOSTNAMES")
-	return err == nil && os.Getenv("NEON_DATA_API_ENABLED") == "true" && os.Getenv("NEON_DATA_API_LAB_HTTP") == "true" &&
+	transport := os.Getenv("NEON_DATA_API_LAB_HTTP") == "true" || (branchRelayTLSConfigured() && os.Getenv("NEON_DATA_API_VERIFY_WRITER_TLS") == "true" && os.Getenv("NEON_PG_TLS_MODE") == "verify-full" && os.Getenv("NEON_DATA_API_WRITER_CA_SECRET") != "")
+	return err == nil && os.Getenv("NEON_DATA_API_ENABLED") == "true" && transport &&
 		digestImage.MatchString(os.Getenv("NEON_DATA_API_GATEWAY_IMAGE")) && digestImage.MatchString(os.Getenv("NEON_DATA_API_POSTGREST_IMAGE"))
 }
 func dataAPIName(branch string) string  { return "neon-da-" + strings.TrimPrefix(branch, "br_") }
@@ -278,17 +277,62 @@ func (s *server) reserveDataAPI(ctx context.Context, p dataAPIPayload) (map[stri
 	}
 	config, _ := json.Marshal(cfg)
 	// DSN is only placed in a restricted file, never argv, Pod env or logs.
-	upstream := &url.URL{Scheme: "postgresql", User: url.UserPassword(dataAPILogin(p.BranchID), password), Host: s.proxyHost + ":" + s.proxyPort, Path: "/" + p.Spec.Database}
-	q := upstream.Query()
-	q.Set("sslmode", "require")
-	q.Set("options", "endpoint="+selector(p.EndpointID))
-	upstream.RawQuery = q.Encode()
+	upstream, err := s.dataAPIWriterURL(p, password)
+	if err != nil {
+		return nil, err
+	}
 	// A permanent LISTEN connection prevents Neon idle suspension. This static
 	// schema profile reloads on an explicit disable/re-enable, rather than NOTIFY.
 	postgrest := fmt.Sprintf("db-uri = %s\ndb-schemas = %s\ndb-pool = 1\ndb-pool-max-idletime = 1\ndb-channel-enabled = false\ndb-config = false\ndb-pre-request = %s\njwt-secret = \"@/run/data-api/delegation-jwks.json\"\njwt-aud = %s\njwt-role-claim-key = \"$$.role\"\njwt-cache-max-entries = 0\nserver-host = \"127.0.0.1\"\nserver-port = 3000\ndb-max-rows = 100\n", strconv.Quote(upstream.String()), strconv.Quote(p.Spec.Schema), strconv.Quote(dataAPIGuardSchema(p.BranchID)+".check_request"), strconv.Quote(p.Spec.Audience))
 	return s.kube.createOwned(ctx, "secret", map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "immutable": true,
 		"metadata":   map[string]any{"name": p.SecretRef, "labels": dataAPILabels(p)},
 		"stringData": map[string]string{"password": password, "verifier": verifier, "delegation-seed": base64.StdEncoding.EncodeToString(seed), "delegation-jwks.json": string(gateway.DelegationJWKS()), "config.json": string(config), "postgrest.conf": postgrest}}, p.ProjectID, p.EndpointID)
+}
+
+const dataAPIWriterCA = "/run/data-api-writer-ca/ca.crt"
+
+func (s *server) dataAPIWriterURL(p dataAPIPayload, password string) (*url.URL, error) {
+	u := &url.URL{Scheme: "postgresql", User: url.UserPassword(dataAPILogin(p.BranchID), password), Host: net.JoinHostPort(s.proxyHost, s.proxyPort), Path: "/" + p.Spec.Database}
+	q := u.Query()
+	q.Set("options", "endpoint="+selector(p.EndpointID))
+	q.Set("sslmode", "require")
+	if os.Getenv("NEON_DATA_API_VERIFY_WRITER_TLS") == "true" {
+		if os.Getenv("NEON_PG_TLS_MODE") != "verify-full" || os.Getenv("NEON_DATA_API_WRITER_CA_SECRET") == "" {
+			return nil, errors.New("Data API Writer requires the original verified Proxy and its public CA")
+		}
+		q.Set("sslmode", "verify-full")
+		q.Set("sslrootcert", dataAPIWriterCA)
+		if addr := os.Getenv("NEON_PG_HOSTADDR"); addr != "" {
+			if net.ParseIP(addr) == nil {
+				return nil, errors.New("Data API Writer route requires a valid Proxy IP")
+			}
+			q.Set("hostaddr", addr)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u, nil
+}
+
+// A retry can reuse an immutable Secret from a previous site policy. Verify
+// the actual libpq URI before using that generation to start PostgREST.
+func (s *server) checkDataAPIWriterSecret(ctx context.Context, p dataAPIPayload) error {
+	secret, err := s.dataAPISecret(ctx, p)
+	if err != nil {
+		return err
+	}
+	password, err := secretText(secret, "password")
+	if err != nil {
+		return err
+	}
+	expected, err := s.dataAPIWriterURL(p, password)
+	if err != nil {
+		return err
+	}
+	config, err := secretText(secret, "postgrest.conf")
+	if err != nil || secret["immutable"] != true || !strings.HasPrefix(config, "db-uri = "+strconv.Quote(expected.String())+"\n") {
+		return errors.New("Original Data API generation does not match Writer TLS policy; use the normal disable/enable lifecycle")
+	}
+	return nil
 }
 func (s *server) dataAPISecret(ctx context.Context, p dataAPIPayload) (map[string]any, error) {
 	secret, err := s.kube.request(ctx, http.MethodGet, s.kube.path("secret", p.SecretRef), nil)
@@ -429,7 +473,11 @@ func (s *server) dataAPIRelay(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	target, _ := url.Parse("http://" + dataAPIName(branch) + "." + s.kube.namespace + ".svc.cluster.local:9080")
+	target, transport, err := branchRelayTarget(dataAPIName(branch), s.kube.namespace, "9080", "NEON_DATA_API_LAB_HTTP", 16)
+	if err != nil {
+		fail(w, r, 503, "data_api_unavailable", "Branch Data API transport unavailable")
+		return
+	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		authorization := pr.In.Header.Get("Authorization")
 		pr.SetURL(target)
@@ -437,7 +485,7 @@ func (s *server) dataAPIRelay(w http.ResponseWriter, r *http.Request) {
 		pr.Out.Header.Set("Authorization", authorization)
 		pr.Out.Header.Del("Cookie")
 		pr.Out.Header.Del("Proxy-Authorization")
-	}, Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: 130 * time.Second, MaxConnsPerHost: 16, DisableKeepAlives: true},
+	}, Transport: transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
 			fail(w, r, 503, "data_api_unavailable", "Data API runtime unavailable")
 		}}
