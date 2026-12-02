@@ -240,7 +240,8 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// 入站body必须在10秒内读完；POST最多16KiB，GET不接受body。令牌/
 	// 内部错误不进入响应/日志，不转发任何调用方的连接、重试或目标头。
-	if http.NewResponseController(w).SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
+	controller := http.NewResponseController(w)
+	if controller.SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
 		deny(http.StatusServiceUnavailable)
 		return
 	}
@@ -254,6 +255,12 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Content-Encoding") != "" || (r.Method == http.MethodGet && len(body) != 0) ||
 		(r.Method == http.MethodPost && (len(r.Header.Values("Content-Type")) != 1 || mediaErr != nil || media != "application/json" || len(body) == 0)) {
 		deny(http.StatusBadRequest)
+		return
+	}
+	// The body has been fully bounded and consumed. A connection read deadline
+	// left armed here also cancels the independent upstream request on HTTP/1.
+	if controller.SetReadDeadline(time.Time{}) != nil {
+		deny(http.StatusServiceUnavailable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
