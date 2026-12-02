@@ -206,7 +206,7 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deny := func(code int) { http.Error(w, "DSGA management request rejected", code) }
 	execution, known := false, true
 	switch r.URL.Path {
-	case "/dsg/v1/capabilities", "/dsg/v1/memory", "/dsg/v1/cache/observation", "/dsg/v1/cache/logical-demand", "/dsg/v1/initialization", "/dsg/v1/budget/shared", "/dsg/v1/work/state", "/dsg/v1/connections/state", "/dsg/v1/work/prepared", "/dsg/v1/work/dsm", "/dsg/v1/resource/identity", "/dsg/v1/resource/process", "/dsg/v1/resource/state":
+	case "/dsg/v1/capabilities", "/dsg/v1/memory", "/dsg/v1/cache/observation", "/dsg/v1/cache/logical-demand", "/dsg/v1/initialization", "/dsg/v1/budget/shared", "/dsg/v1/work/state", "/dsg/v1/connections/state", "/dsg/v1/work/prepared", "/dsg/v1/work/dsm", "/dsg/v1/resource/identity", "/dsg/v1/resource/process", "/dsg/v1/resource/state", "/dsg/v1/resource/migration-idle":
 		known = r.Method == http.MethodGet
 	case "/dsg/v1/resize", "/dsg/v1/issuer/fence", "/dsg/v1/resource/fence", "/dsg/v1/resource/apply", "/dsg/v1/resource/replay-original", "/dsg/v1/resource/normal-apply", "/dsg/v1/resource/normal-replay-original", "/dsg/v1/resource/normal-recover", "/dsg/v1/resource/array-authorize", "/dsg/v1/resource/array-replay-original":
 		execution, known = true, r.Method == http.MethodPost
@@ -240,7 +240,8 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// 入站body必须在10秒内读完；POST最多16KiB，GET不接受body。令牌/
 	// 内部错误不进入响应/日志，不转发任何调用方的连接、重试或目标头。
-	if http.NewResponseController(w).SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
+	controller := http.NewResponseController(w)
+	if controller.SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
 		deny(http.StatusServiceUnavailable)
 		return
 	}
@@ -254,6 +255,12 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Content-Encoding") != "" || (r.Method == http.MethodGet && len(body) != 0) ||
 		(r.Method == http.MethodPost && (len(r.Header.Values("Content-Type")) != 1 || mediaErr != nil || media != "application/json" || len(body) == 0)) {
 		deny(http.StatusBadRequest)
+		return
+	}
+	// The body has been fully bounded and consumed. A connection read deadline
+	// left armed here also cancels the independent upstream request on HTTP/1.
+	if controller.SetReadDeadline(time.Time{}) != nil {
+		deny(http.StatusServiceUnavailable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
