@@ -29,6 +29,7 @@ import (
 var migrations embed.FS
 
 type server struct {
+	birthRanges        birthRangeCache
 	db                 *pgxpool.Pool
 	kube               *kubeClient
 	logger             *slog.Logger

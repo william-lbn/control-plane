@@ -10735,6 +10735,26 @@
             "type": "integer",
             "minimum": 1
           },
+          "memory_birth_ranges": {
+            "type": "array",
+            "description": "Exact inclusive memory pairs accepted by this managed runtime at creation. Equal values select a fixed memory size. An empty list means no admissible memory pair. Older APIs and unmanaged runtimes may omit this field.",
+            "maxItems": 528,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["min_memory_mib", "max_memory_mib"],
+              "properties": {
+                "min_memory_mib": {"type": "integer", "minimum": 1},
+                "max_memory_mib": {"type": "integer", "minimum": 1}
+              }
+            }
+          },
+          "min_selectable_max_cpu_milli": {
+            "type": "integer",
+            "minimum": 250,
+            "multipleOf": 250,
+            "description": "Smallest accepted CPU maximum for this managed runtime's Runner reservation. The minimum CPU input remains bounded by the catalog and the selected maximum."
+          },
           "flavor_id": {
             "type": "string",
             "maxLength": 48,

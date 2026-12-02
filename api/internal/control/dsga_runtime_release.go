@@ -115,14 +115,16 @@ func selectDSGAFlavorPolicy(namespace string, version uint32, region, flavor str
 // 公开投影仅包含产品选择项，绝不返回镜像、Service UID、节点或私有凭据来源。
 // create_enabled表示平台开关，不表示创建完成；实际就绪仍由Operation及SQL回读决定。
 type postgresRuntimeOption struct {
-	PostgresVersion uint32       `json:"postgres_version"`
-	RegionID        string       `json:"region_id"`
-	FlavorID        string       `json:"flavor_id,omitempty"`
-	DefaultFlavor   bool         `json:"default_flavor,omitempty"`
-	CreateEnabled   bool         `json:"create_enabled"`
-	MemoryScaling   string       `json:"memory_scaling"`
-	Bounds          createBounds `json:"bounds"`
-	MemorySlotMiB   uint64       `json:"memory_slot_mib"`
+	PostgresVersion     uint32              `json:"postgres_version"`
+	RegionID            string              `json:"region_id"`
+	FlavorID            string              `json:"flavor_id,omitempty"`
+	DefaultFlavor       bool                `json:"default_flavor,omitempty"`
+	CreateEnabled       bool                `json:"create_enabled"`
+	MemoryScaling       string              `json:"memory_scaling"`
+	Bounds              createBounds        `json:"bounds"`
+	MemorySlotMiB       uint64              `json:"memory_slot_mib"`
+	MemoryBirthRanges   *[]birthMemoryRange `json:"memory_birth_ranges,omitempty"`
+	MinSelectableMaxCPU int                 `json:"min_selectable_max_cpu_milli,omitempty"`
 }
 
 // The two public projections and the sizing summary share one validated catalog snapshot.
@@ -139,9 +141,17 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 		return
 	}
 	enabled := creationEnabled() && os.Getenv("NEON_DSGA_CREATE_ENABLED") == "true" && len(s.idempotencyKey) >= 32
-	for _, p := range policies {
+	birthRanges := s.birthRanges.forPolicies(policies)
+	for i, p := range policies {
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
-			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20)}
+			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
+			MemoryBirthRanges: birthRanges[i]}
+		if option.MemoryBirthRanges != nil && len(*option.MemoryBirthRanges) == 0 {
+			option.CreateEnabled = false
+		}
+		if option.MemoryBirthRanges != nil {
+			option.MinSelectableMaxCPU = p.minSelectableMaxCPU()
+		}
 		if p.Creation.FlavorID == "" || p.DefaultFlavor {
 			runtimes = append(runtimes, option)
 		}

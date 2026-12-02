@@ -106,6 +106,8 @@ export type PostgresRuntime = {
     max_memory_mib: number;
   };
   memory_slot_mib: number;
+  memory_birth_ranges?: { min_memory_mib: number; max_memory_mib: number }[];
+  min_selectable_max_cpu_milli?: number;
 };
 export type Capabilities = {
   postgres_runtimes?: PostgresRuntime[];

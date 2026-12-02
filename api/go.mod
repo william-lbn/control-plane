@@ -118,7 +118,7 @@ require (
 	gopkg.in/ini.v1 v1.67.2 // indirect
 )
 
-replace github.com/neondatabase/autoscaling => github.com/william-lbn/autoscaling v0.0.0-20261201143434-38c0139d0f5c
+replace github.com/neondatabase/autoscaling => github.com/william-lbn/autoscaling v0.0.0-20261202134252-60d690928355
 
 replace k8s.io/mount-utils => k8s.io/mount-utils v0.31.7
 
