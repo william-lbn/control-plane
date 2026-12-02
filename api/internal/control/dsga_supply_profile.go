@@ -14,6 +14,9 @@ import (
 // v2发行冻结供应所需的可信部署输入。这里没有资格事实、JWT或客户可指定的命令。
 // Collector/Issuer仍从原节点/Root独立取证；Owner仍是唯一内存执行者。
 type dsgaSupplyProfile struct {
+	// Version 1 is published only with a Runner/Owner release supporting
+	// qualification of the selected birth geometry, including one target.
+	QualifiedBirthVersion     uint32                                `json:"qualified_birth_version,omitempty"`
 	AgentNamespace            string                                `json:"agent_namespace"`
 	AgentServiceAccount       string                                `json:"agent_service_account"`
 	AgentDaemonSet            string                                `json:"agent_daemon_set"`
@@ -36,7 +39,7 @@ type dsgaSupplyLease struct {
 }
 
 func (p *dsgaSupplyProfile) validate() error {
-	if p == nil || (p.ProtocolVersion != 1 && p.ProtocolVersion != 2) || !dsgaPlanNamespace.MatchString(p.AgentNamespace) || !dsgaPlanNamespace.MatchString(p.AgentServiceAccount) || !dsgaPlanNamespace.MatchString(p.AgentDaemonSet) || p.AgentDumpPort == 0 || !strings.HasPrefix(p.PlatformNamespace, "neon-control-") || len(p.PlatformNamespace) > 63 || !dsgaPlanNamespace.MatchString(p.PlatformNamespace) ||
+	if p == nil || p.QualifiedBirthVersion > 1 || (p.ProtocolVersion != 1 && p.ProtocolVersion != 2) || !dsgaPlanNamespace.MatchString(p.AgentNamespace) || !dsgaPlanNamespace.MatchString(p.AgentServiceAccount) || !dsgaPlanNamespace.MatchString(p.AgentDaemonSet) || p.AgentDumpPort == 0 || !strings.HasPrefix(p.PlatformNamespace, "neon-control-") || len(p.PlatformNamespace) > 63 || !dsgaPlanNamespace.MatchString(p.PlatformNamespace) ||
 		!dsgaPinnedImage.MatchString(p.QualifierImage) || !dsgaPlanNamespace.MatchString(p.QualifierServiceAccount) || len(p.QualifierServiceAccount) > 63 ||
 		(p.AdapterServiceAccount != "" && p.AdapterServiceAccount != "neon-control-adapter") ||
 		dsgapi.ValidateID(p.NodeReadClusterRole, "node read role") != nil || !filepath.IsAbs(p.ResourceReadHostDirectory) || filepath.Clean(p.ResourceReadHostDirectory) != p.ResourceReadHostDirectory ||
@@ -96,6 +99,12 @@ func (p dsgaCreationPlan) validateSupply(input createPayload) error {
 	low, high := dsgapi.Uint64(input.MinMem)*(1<<20), dsgapi.Uint64(input.MaxMem)*(1<<20)
 	if s.Targets[0].VMMemoryBytes != low || s.Targets[len(s.Targets)-1].VMMemoryBytes != high {
 		return errDSGAProjectBounds
+	}
+	if s.QualifiedBirthVersion == 1 {
+		if s.Automatic.MinimumVMMemoryBytes != low || s.Automatic.MaximumVMMemoryBytes != high ||
+			p.checkBirthTarget() != nil {
+			return errDSGACreationPlan
+		}
 	}
 	for _, t := range s.Targets {
 		if uint64(t.VMMemoryBytes)%p.MemorySlotBytes != 0 {

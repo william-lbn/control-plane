@@ -281,6 +281,11 @@ func makeDSGACreationPlan(p createPayload, policy dsgaCreationPolicy, now time.T
 		Image: policy.Image, FlavorID: policy.FlavorID, LogicalBufferDemand: policy.LogicalBufferDemand, SlotWALKeepMiB: policy.SlotWALKeepMiB,
 		OperationUUID: fmt.Sprintf("%s-%s-%s-%s-%s", uuid[:8], uuid[8:12], uuid[12:16], uuid[16:20], uuid[20:]),
 		AcceptedAt:    now.UTC().Format(time.RFC3339Nano), MemorySlotBytes: policy.MemorySlotBytes, Budget: policy.Budget, VM: policy.VM.clone(), Storage: policy.Storage}
+	if supply := plan.VM.supply(); supply != nil && supply.QualifiedBirthVersion == 1 {
+		if err := plan.selectBirthTargets(p); err != nil {
+			return dsgaCreationPlan{}, err
+		}
+	}
 	if err := plan.validate(p); err != nil {
 		return dsgaCreationPlan{}, err
 	}
