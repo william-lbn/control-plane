@@ -285,6 +285,11 @@
             "type": "string",
             "format": "date-time"
           },
+          "branch_compute_mode": {
+            "type": "string",
+            "enum": ["inline_optional", "separate", "unavailable"],
+            "description": "Project detail only. Determines whether branch creation can include a Writer, requires a separate endpoint operation, or is currently unavailable."
+          },
           "effective_permission": {
             "type": "string",
             "enum": [

@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, projectPath } from '../../api';
-import type { Branch, Operation, Capabilities, PostgresRuntime } from '../../api';
+import type {
+  Branch,
+  BranchComputeMode,
+  Operation,
+  Capabilities,
+  PostgresRuntime,
+} from '../../api';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
 import { SizingFields } from '../compute/SizingFields';
@@ -50,6 +56,7 @@ export function CreateResource({
   endpointRuntimes = [],
   allowHistorical = false,
   restoreOnly = false,
+  branchComputeMode,
   onDone,
   onClose,
 }: {
@@ -62,6 +69,7 @@ export function CreateResource({
   endpointRuntimes?: PostgresRuntime[];
   allowHistorical?: boolean;
   restoreOnly?: boolean;
+  branchComputeMode?: BranchComputeMode;
   onDone: (resourceId: string) => void;
   onClose: () => void;
 }) {
@@ -183,7 +191,9 @@ export function CreateResource({
       });
     return () => controller.abort();
   }, [kind, parent, pointKind, projectId]);
-  const [withEndpoint, setWithEndpoint] = useState(true);
+  const [includeWriter, setIncludeWriter] = useState(true);
+  const canIncludeWriter = branchComputeMode === 'inline_optional';
+  const branchUnavailable = kind === 'branch' && branchComputeMode === 'unavailable';
   const [endpointType, setEndpointType] = useState<'read_write' | 'read_only'>(
     writerExists ? 'read_only' : 'read_write',
   );
@@ -224,6 +234,9 @@ export function CreateResource({
   const managedRuntime =
     selectedRuntime?.memory_scaling === 'vm_and_postgres' ? selectedRuntime : undefined;
   const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
+
+  const branchCompute = branchComputeFields(branchComputeMode, includeWriter, password, bounds);
+  const withEndpoint = branchCompute.create_endpoint;
 
   const [busy, setBusy] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -285,7 +298,14 @@ export function CreateResource({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || operation || !sizingValid || (selectRuntime && !selectedRuntime)) return;
+    if (
+      busy ||
+      operation ||
+      !sizingValid ||
+      branchUnavailable ||
+      (selectRuntime && !selectedRuntime)
+    )
+      return;
     if (
       kind === 'branch' &&
       (!parentFunctions ||
@@ -319,7 +339,7 @@ export function CreateResource({
           ? {
               name,
               parent_branch_id: parent,
-              ...branchComputeFields(withEndpoint, password, bounds),
+              ...branchCompute,
               ...(parentFunctions?.enabled
                 ? {
                     function_copy_policy: functionPolicy,
@@ -430,9 +450,11 @@ export function CreateResource({
           </button>
         </div>
         <p className="muted">
-          {kind === 'branch' && !withEndpoint
-            ? '请求会生成持久 Operation，创建独立 Timeline。稍后可为此分支单独创建 Compute Endpoint。'
-            : '请求会生成持久 Operation，依次调谐 Storage Controller、NeonVM 和 Proxy，并在 SQL 探针成功后标记就绪。'}
+          {branchUnavailable
+            ? '此项目当前无法创建分支。'
+            : kind === 'branch' && !withEndpoint
+              ? '请求会生成持久 Operation，创建独立 Timeline。稍后可为此分支单独创建 Compute Endpoint。'
+              : '请求会生成持久 Operation，依次调谐 Storage Controller、NeonVM 和 Proxy，并在 SQL 探针成功后标记就绪。'}
         </p>
         <form onSubmit={submit}>
           {selectRuntime && (
@@ -652,8 +674,9 @@ export function CreateResource({
                 <input
                   type="checkbox"
                   checked={withEndpoint}
+                  disabled={!canIncludeWriter || busy || !!operation}
                   onChange={(e) => {
-                    setWithEndpoint(e.target.checked);
+                    setIncludeWriter(e.target.checked);
                     resetKey();
                   }}
                 />
@@ -831,6 +854,7 @@ export function CreateResource({
               disabled={
                 busy ||
                 !!operation ||
+                branchUnavailable ||
                 !sizingValid ||
                 (selectRuntime && !selectedRuntime) ||
                 (kind === 'branch' &&

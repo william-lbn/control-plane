@@ -11,12 +11,22 @@ const bounds = {
 
 test('storage-only branch omits compute fields after unchecking Compute', () => {
   const body = JSON.parse(
-    JSON.stringify(branchComputeFields(false, 'unused-test-password', bounds)),
+    JSON.stringify(branchComputeFields('inline_optional', false, 'unused-test-password', bounds)),
   );
   assert.deepEqual(body, { create_endpoint: false });
 });
 
 test('branch with a Compute retains its previously selected fields', () => {
-  const body = JSON.parse(JSON.stringify(branchComputeFields(true, 'test-password', bounds)));
+  const body = JSON.parse(
+    JSON.stringify(branchComputeFields('inline_optional', true, 'test-password', bounds)),
+  );
   assert.deepEqual(body, { create_endpoint: true, password: 'test-password', autoscaling: bounds });
+});
+
+test('a staged branch omits Writer credentials and limits even when the old selection requested them', () => {
+  for (const mode of ['separate', 'unavailable', undefined] as const) {
+    assert.deepEqual(branchComputeFields(mode, true, 'unused-test-password', bounds), {
+      create_endpoint: false,
+    });
+  }
 });

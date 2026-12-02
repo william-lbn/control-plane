@@ -497,9 +497,15 @@ func (s *server) projects(w http.ResponseWriter, r *http.Request) {
 }
 func (s *server) project(w http.ResponseWriter, r *http.Request) {
 	item, ok := s.requireProject(w, r)
-	if ok {
-		jsonResponse(w, 200, item)
+	if !ok {
+		return
 	}
+	mode, err := s.branchComputeMode(r.Context(), item)
+	if err != nil {
+		s.logger.Warn("read branch creation mode", "project_id", item["id"], "error", err)
+	}
+	item["branch_compute_mode"] = mode
+	jsonResponse(w, 200, item)
 }
 func (s *server) branches(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireProject(w, r); !ok {

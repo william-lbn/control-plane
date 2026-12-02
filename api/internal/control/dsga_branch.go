@@ -8,8 +8,30 @@ import (
 	"time"
 )
 
+func (s *server) dsgaBranchCreationEnabled() bool {
+	return os.Getenv("NEON_DSGA_CREATE_ENABLED") == "true" && s.kube != nil && len(s.idempotencyKey) >= 32
+}
+
+// The original project operation owns the storage driver choice for future branches.
+func (s *server) branchComputeMode(ctx context.Context, project record) (string, error) {
+	if project["source"] != "managed" || project["state"] != "ready" || !creationEnabled() {
+		return "unavailable", nil
+	}
+	plan, err := readDSGAProjectStoragePlan(ctx, s.db, stringVal(project["id"]), stringVal(project["tenant_id"]))
+	if err != nil {
+		return "unavailable", err
+	}
+	if plan == nil {
+		return "inline_optional", nil
+	}
+	if !s.dsgaBranchCreationEnabled() {
+		return "unavailable", nil
+	}
+	return "separate", nil
+}
+
 func (s *server) createDSGAStorageBranch(w http.ResponseWriter, r *http.Request, body branchCreateRequest, storage *dsgaCreationPlan) {
-	if os.Getenv("NEON_DSGA_CREATE_ENABLED") != "true" || s.kube == nil || len(s.idempotencyKey) < 32 {
+	if !s.dsgaBranchCreationEnabled() {
 		fail(w, r, 503, "dsga_creation_disabled", "PostgreSQL DSGA creation is not enabled")
 		return
 	}

@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { route } from '../../api';
-import type { Branch } from '../../api';
+import type { Branch, BranchComputeMode } from '../../api';
 import { PageHeading, fmt, status } from '../../shared/ui';
 import { CreateResource } from '../projects/CreateResources';
 
 export function Restore({
   projectId,
+  branchComputeMode,
   branches,
   enabled,
   canEdit,
   onChanged,
 }: {
   projectId: string;
+  branchComputeMode?: BranchComputeMode;
   branches: Branch[];
   enabled: boolean;
   canEdit: boolean;
@@ -73,7 +75,11 @@ export function Restore({
           </div>
           <ol>
             <li>选择历史时间或 LSN，校验可恢复范围。</li>
-            <li>固定恢复点，创建 Timeline 和可选 Compute。</li>
+            <li>
+              {branchComputeMode === 'inline_optional'
+                ? '固定恢复点，创建 Timeline 和可选 Compute。'
+                : '固定恢复点，创建 Timeline，然后为新分支添加 Compute。'}
+            </li>
             <li>通过 SQL 工作台检查历史数据与分支隔离。</li>
           </ol>
           <p className="muted">
@@ -121,6 +127,7 @@ export function Restore({
       {open && (
         <CreateResource
           kind="branch"
+          branchComputeMode={branchComputeMode}
           projectId={projectId}
           branchId={source}
           branches={branches}

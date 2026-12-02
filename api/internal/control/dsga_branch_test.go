@@ -192,3 +192,41 @@ func TestDSGAStorageBranchLeasesAndReplaysExactAncestor(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectBranchModeReflectsOriginalStorageDriver(t *testing.T) {
+	f := newDSGAProjectFixture(t)
+	accepted := f.request("creation_admin", "branch-mode-parent", f.body)
+	if accepted.Code != http.StatusAccepted {
+		t.Fatalf("create returned %d: %s", accepted.Code, accepted.Body.String())
+	}
+	op, _, _ := f.reservation("branch-mode-parent")
+	var project string
+	if err := f.s.db.QueryRow(f.ctx, "SELECT project_id FROM operations WHERE id=$1", op).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
+	readMode := func(id, want string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+id, nil)
+		req.AddCookie(&http.Cookie{Name: "neon_v2_session", Value: "creation_admin-session"})
+		out := httptest.NewRecorder()
+		f.s.routes().ServeHTTP(out, req)
+		var got record
+		if out.Code != http.StatusOK || json.Unmarshal(out.Body.Bytes(), &got) != nil || got["id"] != id || got["branch_compute_mode"] != want {
+			t.Fatalf("project %s: status %d, mode %v; want %s", id, out.Code, got["branch_compute_mode"], want)
+		}
+	}
+	readMode(project, "unavailable")
+	f.exec("UPDATE projects SET state='ready' WHERE id=$1", project)
+	readMode(project, "unavailable") // a ready row alone cannot establish provenance
+	f.exec("UPDATE operations SET state='running',lease_owner='branch-mode-test',lease_expires_at=clock_timestamp()+interval '1 minute' WHERE id=$1", op)
+	f.exec("UPDATE operations SET state='succeeded',finished_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL WHERE id=$1", op)
+	t.Setenv("NEON_DSGA_CREATION_POLICY", "")
+	readMode(project, "separate")
+	f.exec("INSERT INTO projects(id,org_id,name,region_id,postgres_version,state,source,created_at,updated_at) VALUES('prj_branch_mode_legacy','org_creation','Legacy','test-region',17,'ready','managed',now(),now())")
+	readMode("prj_branch_mode_legacy", "inline_optional")
+	t.Setenv("NEON_DSGA_CREATE_ENABLED", "false")
+	readMode(project, "unavailable")
+	readMode("prj_branch_mode_legacy", "inline_optional")
+	t.Setenv("NEON_V2_CREATE_ENABLED", "false")
+	readMode("prj_branch_mode_legacy", "unavailable")
+}

@@ -11,7 +11,9 @@ export type Organization = {
   console_sso_required?: boolean;
 };
 export type Page<T> = { items: T[]; next_cursor: string | null };
+export type BranchComputeMode = 'inline_optional' | 'separate' | 'unavailable';
 export type Project = {
+  branch_compute_mode?: BranchComputeMode;
   effective_permission: 'admin' | 'editor' | 'viewer' | 'none';
   id: string;
   org_id: string;

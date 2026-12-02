@@ -241,12 +241,14 @@ export function ProjectWorkspace({
   if (page === 'restore')
     return (
       <Restore
+        branchComputeMode={project.branch_compute_mode}
         projectId={projectId}
         branches={branches}
         canEdit={canEdit}
         enabled={
           project.source === 'managed' &&
           project.state === 'ready' &&
+          project.branch_compute_mode !== 'unavailable' &&
           !!capabilities?.features.pitr_new_branch?.enabled
         }
         onChanged={refresh}
@@ -286,9 +288,14 @@ export function ProjectWorkspace({
                 !canEdit ||
                 !capabilities?.features.branch_create?.enabled ||
                 project.source !== 'managed' ||
-                project.state !== 'ready'
+                project.state !== 'ready' ||
+                project.branch_compute_mode === 'unavailable'
               }
-              title={capabilities?.features.branch_create?.reason || '能力检查中'}
+              title={
+                project.branch_compute_mode === 'unavailable'
+                  ? '当前项目无法创建分支'
+                  : capabilities?.features.branch_create?.reason
+              }
               onClick={() => setShowCreateBranch(true)}
             >
               ＋ 创建分支
@@ -298,6 +305,7 @@ export function ProjectWorkspace({
         {showCreateBranch && (
           <CreateResource
             kind="branch"
+            branchComputeMode={project.branch_compute_mode}
             projectId={projectId}
             branches={branches}
             allowHistorical={!!capabilities?.features.pitr_new_branch?.enabled}
