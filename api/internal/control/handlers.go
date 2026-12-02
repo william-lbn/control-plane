@@ -371,6 +371,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.Handle("DELETE /api/v1/projects/{project}/endpoints/{endpoint}", s.auth(http.HandlerFunc(s.deleteEndpoint), true))
 	mux.Handle("GET /api/v1/projects/{project}/endpoints/{endpoint}/connection-info", s.auth(http.HandlerFunc(s.connectionInfo), false))
 	mux.Handle("GET /api/v1/projects/{project}/endpoints/{endpoint}/autoscaling", s.auth(http.HandlerFunc(s.endpointMemoryPolicy), false))
+	mux.Handle("GET /api/v1/projects/{project}/endpoints/{endpoint}/sizing", s.auth(http.HandlerFunc(s.endpointSizing), false))
 	mux.Handle("GET /api/v1/projects/{project}/endpoints/{endpoint}/metrics", s.auth(http.HandlerFunc(s.metrics), false))
 	mux.Handle("GET /api/v1/projects/{project}/operations", s.auth(http.HandlerFunc(s.operations), false))
 	mux.Handle("GET /api/v1/projects/{project}/operations/{operation}", s.auth(http.HandlerFunc(s.operation), false))

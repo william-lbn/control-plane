@@ -40379,6 +40379,128 @@
         }
       }
     },
+    "/api/v1/projects/{project}/endpoints/{endpoint}/sizing": {
+      "get": {
+        "operationId": "getEndpointSizing",
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Read the editable sizing envelope of an endpoint",
+        "description": "Reads the retained creation or resume plan. Managed CPU bounds are immutable. Memory bounds must contain a supported target. Memory is in MiB and CPU in millicores.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/project"
+          },
+          {
+            "$ref": "#/components/parameters/endpoint"
+          }
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original endpoint resource limits and reachable memory targets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "legacy",
+                            "unavailable"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "bounds",
+                        "memory_slot_mib",
+                        "memory_targets_mib"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "managed"
+                          ]
+                        },
+                        "bounds": {
+                          "type": "object",
+                          "required": [
+                            "min_cpu_milli",
+                            "max_cpu_milli",
+                            "min_memory_mib",
+                            "max_memory_mib"
+                          ],
+                          "properties": {
+                            "min_cpu_milli": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "max_cpu_milli": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "min_memory_mib": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "max_memory_mib": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          }
+                        },
+                        "memory_slot_mib": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "memory_targets_mib": {
+                          "type": "array",
+                          "minItems": 1,
+                          "items": {
+                            "type": "integer",
+                            "minimum": 1
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project}/endpoints/{endpoint}/autoscaling": {
       "get": {
         "operationId": "getEndpointMemoryAutoscaling",

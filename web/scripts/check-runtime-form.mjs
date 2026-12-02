@@ -40,9 +40,15 @@ try {
     flavor_id: 'memory-preview',
     bounds: { ...releases[0].bounds, min_memory_mib: 4096, max_memory_mib: 5120 },
   };
+  const customSize = {
+    ...releases[0],
+    flavor_id: 'custom-cpu',
+    bounds: { min_cpu_milli: 500, max_cpu_milli: 4000, min_memory_mib: 1024, max_memory_mib: 8192 },
+  };
   const computeFlavors = [
     ...releases.map((release) => ({ ...release, flavor_id: 'standard', default_flavor: true })),
     namedFlavor,
+    customSize,
   ];
   page.on('pageerror', (e) => errors.push(e.message));
   // 不放行任何未声明的API或外域请求，防止测试夹具意外触及集群。
@@ -137,7 +143,7 @@ try {
   assert.equal(first.key, replay.key);
   checks.push('pg17_selected_bounds_and_same_request_key');
   await select.selectOption('18:component-region-18');
-  assert.equal(await dialog.getByLabel('最小内存', { exact: true }).inputValue(), '8192');
+  assert.equal(await dialog.getByLabel('最小内存', { exact: true }).inputValue(), '8');
   const second = await submitAndInspect(18);
   assert.notEqual(second.key, first.key);
   checks.push('pg18_resets_class_bounds_and_request_identity');
@@ -158,12 +164,38 @@ try {
     .fill('component-only-password-20261107');
   const standard = await submitAndInspect(17, computeFlavors[0]);
   await select.selectOption('17:component-region-17:memory-preview');
-  assert.equal(await dialog.getByLabel('最小内存', { exact: true }).inputValue(), '4096');
+  assert.equal(await dialog.getByLabel('最小内存', { exact: true }).inputValue(), '4');
   const custom = await submitAndInspect(17, namedFlavor);
   assert.notEqual(standard.key, custom.key);
   const same = await submitAndInspect(17, namedFlavor);
   assert.equal(same.key, custom.key);
   checks.push('same_pg_and_region_use_flavor_bounds_and_idempotency');
+  await select.selectOption('17:component-region-17:custom-cpu');
+  const mode = dialog.getByLabel('计算资源模式', { exact: true });
+  await mode.selectOption('fixed');
+  const cpu = dialog.getByLabel('CPU', { exact: true });
+  const memory = dialog.getByLabel('内存', { exact: true });
+  for (const [cores, gib] of [
+    ['4', '8'],
+    ['0.5', '1'],
+  ]) {
+    await cpu.fill(cores);
+    await memory.fill(gib);
+    await submitAndInspect(17, {
+      ...customSize,
+      bounds: {
+        min_cpu_milli: Number(cores) * 1000,
+        max_cpu_milli: Number(cores) * 1000,
+        min_memory_mib: Number(gib) * 1024,
+        max_memory_mib: Number(gib) * 1024,
+      },
+    });
+  }
+  await mode.selectOption('auto');
+  await submitAndInspect(17, customSize);
+  await dialog.getByLabel('最大 CPU', { exact: true }).fill('4.5');
+  assert(await submit.isDisabled());
+  checks.push('fixed_4c8g_and_half_core_1g_auto_and_hard_ceiling');
   assert.deepEqual(errors, []);
   checks.push('no_browser_javascript_errors');
   await context.close();

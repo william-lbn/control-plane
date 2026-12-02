@@ -4,6 +4,8 @@ import { api, projectPath } from '../../api';
 import type { Branch, Operation, Capabilities, PostgresRuntime } from '../../api';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
+import { SizingFields } from '../compute/SizingFields';
+import { validSizing } from '../compute/sizing';
 import { branchComputeFields } from './branchComputeFields';
 
 type Kind = 'project' | 'branch' | 'endpoint';
@@ -212,6 +214,10 @@ export function CreateResource({
     return () => controller.abort();
   }, [kind]);
   const resourceLimits = selectedRuntime?.bounds;
+  const managedRuntime =
+    selectedRuntime?.memory_scaling === 'vm_and_postgres' ? selectedRuntime : undefined;
+  const sizingValid =
+    !managedRuntime || validSizing(bounds, managedRuntime.bounds, managedRuntime.memory_slot_mib);
 
   const [busy, setBusy] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -273,7 +279,7 @@ export function CreateResource({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || operation || (selectRuntime && !selectedRuntime)) return;
+    if (busy || operation || !sizingValid || (selectRuntime && !selectedRuntime)) return;
     if (
       kind === 'branch' &&
       (!parentFunctions ||
@@ -698,99 +704,112 @@ export function CreateResource({
                 </small>
               </label>
             )}
-          {(kind !== 'branch' || withEndpoint) && (
-            <div className="form-grid create-bounds">
-              {!selectRuntime && (
-                <>
-                  <label>
-                    资源预设
-                    <select
-                      aria-label="计算资源预设"
-                      value=""
-                      onChange={(e) => {
-                        if (e.target.value === 'fractional') {
-                          setBounds({
-                            min_cpu_milli: 250,
-                            max_cpu_milli: 500,
-                            min_memory_mib: 1024,
-                            max_memory_mib: 2048,
-                          });
-                          resetKey();
-                        } else if (e.target.value === 'integer') {
-                          setBounds(initialBounds);
-                          resetKey();
-                        }
-                      }}
-                    >
-                      <option value="">选择配置</option>
-                      <option value="fractional">0.25–0.5 vCPU / 1–2 GiB</option>
-                      <option value="integer">整数 CPU 兼容配置</option>
-                    </select>
-                  </label>
-                  <p className="subtle-note">
-                    小数 CPU 使用 agent 的 250m / 1Gi 比例；新 Endpoint 可设 250m。已有 VM
-                    不可越过创建时的硬件下限。逻辑 CPU 预算与 QEMU overcommit 硬配额不同。
-                  </p>
-                </>
-              )}
-              <label>
-                最小 CPU（mCPU）
-                <input
-                  type="number"
-                  required
-                  aria-label="最小 CPU"
-                  value={bounds.min_cpu_milli}
-                  min={resourceLimits?.min_cpu_milli || 250}
-                  max={resourceLimits?.max_cpu_milli || 2000}
-                  step={250}
-                  disabled={busy || !!operation}
-                  onChange={(event) => setBound('min_cpu_milli', Number(event.target.value))}
-                />
-              </label>
-              <label>
-                最大 CPU（mCPU）
-                <input
-                  type="number"
-                  required
-                  aria-label="最大 CPU"
-                  value={bounds.max_cpu_milli}
-                  min={resourceLimits?.min_cpu_milli || 250}
-                  max={resourceLimits?.max_cpu_milli || 2000}
-                  step={250}
-                  disabled={busy || !!operation}
-                  onChange={(event) => setBound('max_cpu_milli', Number(event.target.value))}
-                />
-              </label>
-              <label>
-                最小内存（MiB）
-                <input
-                  type="number"
-                  required
-                  aria-label="最小内存"
-                  value={bounds.min_memory_mib}
-                  min={resourceLimits?.min_memory_mib || 1024}
-                  max={resourceLimits?.max_memory_mib || 3072}
-                  step={selectedRuntime?.memory_slot_mib || 1024}
-                  disabled={busy || !!operation}
-                  onChange={(event) => setBound('min_memory_mib', Number(event.target.value))}
-                />
-              </label>
-              <label>
-                最大内存（MiB）
-                <input
-                  type="number"
-                  required
-                  aria-label="最大内存"
-                  value={bounds.max_memory_mib}
-                  min={resourceLimits?.min_memory_mib || 1024}
-                  max={resourceLimits?.max_memory_mib || 3072}
-                  step={selectedRuntime?.memory_slot_mib || 1024}
-                  disabled={busy || !!operation}
-                  onChange={(event) => setBound('max_memory_mib', Number(event.target.value))}
-                />
-              </label>
-            </div>
-          )}
+          {(kind !== 'branch' || withEndpoint) &&
+            (managedRuntime ? (
+              <SizingFields
+                key={runtimeKey}
+                value={bounds}
+                limits={managedRuntime.bounds}
+                memoryStep={managedRuntime.memory_slot_mib}
+                disabled={busy || !!operation}
+                onChange={(next) => {
+                  setBounds(next);
+                  resetKey();
+                }}
+              />
+            ) : (
+              <div className="form-grid create-bounds">
+                {!selectRuntime && (
+                  <>
+                    <label>
+                      资源预设
+                      <select
+                        aria-label="计算资源预设"
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value === 'fractional') {
+                            setBounds({
+                              min_cpu_milli: 250,
+                              max_cpu_milli: 500,
+                              min_memory_mib: 1024,
+                              max_memory_mib: 2048,
+                            });
+                            resetKey();
+                          } else if (e.target.value === 'integer') {
+                            setBounds(initialBounds);
+                            resetKey();
+                          }
+                        }}
+                      >
+                        <option value="">选择配置</option>
+                        <option value="fractional">0.25–0.5 vCPU / 1–2 GiB</option>
+                        <option value="integer">整数 CPU 兼容配置</option>
+                      </select>
+                    </label>
+                    <p className="subtle-note">
+                      小数 CPU 使用 agent 的 250m / 1Gi 比例；新 Endpoint 可设 250m。已有 VM
+                      不可越过创建时的硬件下限。逻辑 CPU 预算与 QEMU overcommit 硬配额不同。
+                    </p>
+                  </>
+                )}
+                <label>
+                  最小 CPU（mCPU）
+                  <input
+                    type="number"
+                    required
+                    aria-label="最小 CPU"
+                    value={bounds.min_cpu_milli}
+                    min={resourceLimits?.min_cpu_milli || 250}
+                    max={resourceLimits?.max_cpu_milli || 2000}
+                    step={250}
+                    disabled={busy || !!operation}
+                    onChange={(event) => setBound('min_cpu_milli', Number(event.target.value))}
+                  />
+                </label>
+                <label>
+                  最大 CPU（mCPU）
+                  <input
+                    type="number"
+                    required
+                    aria-label="最大 CPU"
+                    value={bounds.max_cpu_milli}
+                    min={resourceLimits?.min_cpu_milli || 250}
+                    max={resourceLimits?.max_cpu_milli || 2000}
+                    step={250}
+                    disabled={busy || !!operation}
+                    onChange={(event) => setBound('max_cpu_milli', Number(event.target.value))}
+                  />
+                </label>
+                <label>
+                  最小内存（MiB）
+                  <input
+                    type="number"
+                    required
+                    aria-label="最小内存"
+                    value={bounds.min_memory_mib}
+                    min={resourceLimits?.min_memory_mib || 1024}
+                    max={resourceLimits?.max_memory_mib || 3072}
+                    step={selectedRuntime?.memory_slot_mib || 1024}
+                    disabled={busy || !!operation}
+                    onChange={(event) => setBound('min_memory_mib', Number(event.target.value))}
+                  />
+                </label>
+                <label>
+                  最大内存（MiB）
+                  <input
+                    type="number"
+                    required
+                    aria-label="最大内存"
+                    value={bounds.max_memory_mib}
+                    min={resourceLimits?.min_memory_mib || 1024}
+                    max={resourceLimits?.max_memory_mib || 3072}
+                    step={selectedRuntime?.memory_slot_mib || 1024}
+                    disabled={busy || !!operation}
+                    onChange={(event) => setBound('max_memory_mib', Number(event.target.value))}
+                  />
+                </label>
+              </div>
+            ))}
           <div className="create-actions">
             <button className="button" type="button" onClick={onClose} disabled={busy}>
               关闭
@@ -800,6 +819,7 @@ export function CreateResource({
               disabled={
                 busy ||
                 !!operation ||
+                !sizingValid ||
                 (selectRuntime && !selectedRuntime) ||
                 (kind === 'branch' &&
                   (!parentFunctions ||

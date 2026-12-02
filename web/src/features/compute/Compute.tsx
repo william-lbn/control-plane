@@ -4,6 +4,9 @@ import type { Endpoint, Operation } from '../../api';
 import { fmt, stateLabel, status, PageHeading } from '../../shared/ui';
 import { useEndpointSelection } from '../../shared/useEndpointSelection';
 import { newRequestKey } from '../../shared/requestKey';
+import { SizingFields } from './SizingFields';
+import { validSizing } from './sizing';
+import type { EndpointSizing } from './sizing';
 import { DeleteEndpoint } from './DeleteEndpoint';
 import { availableLifecycleAction, runComputeLifecycle } from './lifecycleRequest';
 import type { ComputeLifecycleIntent } from './lifecycleRequest';
@@ -25,6 +28,7 @@ export function Compute({
 }) {
   const [selected, setSelected] = useEndpointSelection(projectId, endpoints);
   const endpoint = endpoints.find((e) => e.id === selected) || endpoints[0];
+  const [boundsVersion, setBoundsVersion] = useState<string>();
   const [minCPU, setMinCPU] = useState(1000);
   const [maxCPU, setMaxCPU] = useState(2000);
   const [minMem, setMinMem] = useState(1024);
@@ -47,15 +51,56 @@ export function Compute({
   useEffect(() => () => lifecycleController.current?.abort(), []);
   useEffect(() => {
     if (!endpoint) return;
-    setMinCPU(endpoint.min_cpu_milli || 1000);
-    setMaxCPU(endpoint.max_cpu_milli || 2000);
-    setMinMem(endpoint.min_memory_mib || 1024);
-    setMaxMem(endpoint.max_memory_mib || 3072);
+    setBoundsVersion(JSON.stringify([projectId, endpoint.id, endpoint.version]));
+    setMinCPU(endpoint.min_cpu_milli ?? 1000);
+    setMaxCPU(endpoint.max_cpu_milli ?? 2000);
+    setMinMem(endpoint.min_memory_mib ?? 1024);
+    setMaxMem(endpoint.max_memory_mib ?? 3072);
     setScaleToZero(endpoint.scale_to_zero || false);
     setIdleTimeout(endpoint.idle_timeout_seconds || 300);
-  }, [endpoint?.id, endpoint?.version]);
+  }, [projectId, endpoint?.id, endpoint?.version]);
+  const sizingPath = endpoint ? endpointPath(projectId, endpoint.id) + '/sizing' : '';
+  const [sizingResult, setSizingResult] = useState<{
+    path: string;
+    result?: EndpointSizing;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!sizingPath) return;
+    const controller = new AbortController();
+    api<EndpointSizing>(sizingPath, { signal: controller.signal }).then(
+      (result) => {
+        if (!controller.signal.aborted) setSizingResult({ path: sizingPath, result });
+      },
+      (error) => {
+        if (!controller.signal.aborted)
+          setSizingResult({
+            path: sizingPath,
+            error: error instanceof Error ? error.message : '无法读取规格',
+          });
+      },
+    );
+    return () => controller.abort();
+  }, [sizingPath, endpoint?.version]);
+  const sizing =
+    endpoint &&
+    boundsVersion === JSON.stringify([projectId, endpoint.id, endpoint.version]) &&
+    sizingResult?.path === sizingPath
+      ? sizingResult.result
+      : undefined;
+  const sizingError = sizingResult?.path === sizingPath ? sizingResult.error : undefined;
+  const bounds = {
+    min_cpu_milli: minCPU,
+    max_cpu_milli: maxCPU,
+    min_memory_mib: minMem,
+    max_memory_mib: maxMem,
+  };
+  const canSaveSizing =
+    sizing?.kind === 'managed'
+      ? validSizing(bounds, sizing.bounds, sizing.memory_slot_mib, sizing.memory_targets_mib, true)
+      : sizing?.kind === 'legacy' && minCPU <= maxCPU && minMem <= maxMem;
   async function save() {
-    if (!endpoint) return;
+    if (!endpoint || !canSaveSizing) return;
     setBusy(true);
     try {
       const result = await api<{ operation: Operation }>(endpointPath(projectId, endpoint.id), {
@@ -219,78 +264,96 @@ export function Compute({
                 <h2>自动伸缩边界</h2>
                 {status(endpoint.observed_state)}
               </div>
-              <p className="muted">
-                agent 与 scheduler 决定实际 CPU/RAM；控制面修改允许范围。250/500/750m
-                的内存须分别匹配 1/2/3Gi。逻辑 CPU 与 QEMU overcommit 硬配额不同；旧 VM
-                创建时的下限不可原地降低。
-              </p>
-              <div className="form-grid">
-                <label>
-                  最小 CPU
-                  <select
-                    aria-label="最小 CPU"
-                    value={minCPU}
-                    onChange={(e) => setMinCPU(Number(e.target.value))}
-                  >
-                    <option value={250}>250m · 0.25 vCPU</option>
-                    <option value={500}>500m · 0.5 vCPU</option>
-                    <option value={750}>750m · 0.75 vCPU</option>
-                    <option value={1000}>1000m · 1 vCPU</option>
-                    <option value={2000}>2000m · 2 vCPU</option>
-                  </select>
-                </label>
-                <label>
-                  最大 CPU
-                  <select
-                    aria-label="最大 CPU"
-                    value={maxCPU}
-                    onChange={(e) => setMaxCPU(Number(e.target.value))}
-                  >
-                    <option value={250}>250m · 0.25 vCPU</option>
-                    <option value={500}>500m · 0.5 vCPU</option>
-                    <option value={750}>750m · 0.75 vCPU</option>
-                    <option value={1000}>1000m · 1 vCPU</option>
-                    <option value={2000}>2000m · 2 vCPU</option>
-                  </select>
-                </label>
-                <label>
-                  最小内存
-                  <select
-                    aria-label="最小内存"
-                    value={minMem}
-                    onChange={(e) => setMinMem(Number(e.target.value))}
-                  >
-                    {[1024, 2048, 3072].map((v) => (
-                      <option key={v} value={v}>
-                        {v} MiB
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  最大内存
-                  <select
-                    aria-label="最大内存"
-                    value={maxMem}
-                    onChange={(e) => setMaxMem(Number(e.target.value))}
-                  >
-                    {[1024, 2048, 3072].map((v) => (
-                      <option key={v} value={v}>
-                        {v} MiB
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+              {sizing?.kind === 'managed' ? (
+                <SizingFields
+                  key={JSON.stringify([projectId, endpoint.id, endpoint.version])}
+                  value={bounds}
+                  limits={sizing.bounds}
+                  memoryStep={sizing.memory_slot_mib}
+                  memoryTargets={sizing.memory_targets_mib}
+                  cpuLocked
+                  disabled={busy || readOnly}
+                  onChange={(next) => {
+                    setMinCPU(next.min_cpu_milli);
+                    setMaxCPU(next.max_cpu_milli);
+                    setMinMem(next.min_memory_mib);
+                    setMaxMem(next.max_memory_mib);
+                  }}
+                />
+              ) : sizing?.kind === 'legacy' ? (
+                <>
+                  <p className="muted">
+                    agent 与 scheduler 决定实际 CPU/RAM；控制面修改允许范围。250/500/750m
+                    的内存须分别匹配 1/2/3Gi。逻辑 CPU 与 QEMU overcommit 硬配额不同；旧 VM
+                    创建时的下限不可原地降低。
+                  </p>
+                  <div className="form-grid">
+                    <label>
+                      最小 CPU
+                      <select
+                        aria-label="最小 CPU"
+                        value={minCPU}
+                        onChange={(e) => setMinCPU(Number(e.target.value))}
+                      >
+                        <option value={250}>250m · 0.25 vCPU</option>
+                        <option value={500}>500m · 0.5 vCPU</option>
+                        <option value={750}>750m · 0.75 vCPU</option>
+                        <option value={1000}>1000m · 1 vCPU</option>
+                        <option value={2000}>2000m · 2 vCPU</option>
+                      </select>
+                    </label>
+                    <label>
+                      最大 CPU
+                      <select
+                        aria-label="最大 CPU"
+                        value={maxCPU}
+                        onChange={(e) => setMaxCPU(Number(e.target.value))}
+                      >
+                        <option value={250}>250m · 0.25 vCPU</option>
+                        <option value={500}>500m · 0.5 vCPU</option>
+                        <option value={750}>750m · 0.75 vCPU</option>
+                        <option value={1000}>1000m · 1 vCPU</option>
+                        <option value={2000}>2000m · 2 vCPU</option>
+                      </select>
+                    </label>
+                    <label>
+                      最小内存
+                      <select
+                        aria-label="最小内存"
+                        value={minMem}
+                        onChange={(e) => setMinMem(Number(e.target.value))}
+                      >
+                        {[1024, 2048, 3072].map((v) => (
+                          <option key={v} value={v}>
+                            {v} MiB
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      最大内存
+                      <select
+                        aria-label="最大内存"
+                        value={maxMem}
+                        onChange={(e) => setMaxMem(Number(e.target.value))}
+                      >
+                        {[1024, 2048, 3072].map((v) => (
+                          <option key={v} value={v}>
+                            {v} MiB
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </>
+              ) : (
+                <p className="muted" role="status">
+                  {sizingError || (sizing ? '此实例未提供在线规格调整。' : '正在读取实例规格…')}
+                </p>
+              )}
               <button
                 className="button primary"
-                disabled={
-                  readOnly ||
-                  busy ||
-                  endpoint.workload_kind !== 'neonvm' ||
-                  minCPU > maxCPU ||
-                  minMem > maxMem
-                }
+                disabled={readOnly || busy || endpoint.workload_kind !== 'neonvm' || !canSaveSizing}
                 onClick={save}
               >
                 {busy ? '正在调谐…' : '保存伸缩范围'}
