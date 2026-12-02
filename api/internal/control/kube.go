@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 type kubeClient struct {
@@ -233,6 +236,33 @@ func cpuMilli(value any) int {
 	return int(n * 1000)
 }
 
+// VM configuration and controller status can differ during a resize.
+func quantityMiB(value any) (int64, bool) {
+	q, err := resource.ParseQuantity(stringVal(value))
+	if err != nil {
+		return 0, false
+	}
+	bytes, exact := q.AsInt64()
+	return bytes >> 20, exact && bytes > 0 && bytes%(1<<20) == 0
+}
+
+func readVMResources(item, result map[string]any) {
+	if cpu := cpuMilli(nested(item, "spec", "guest", "cpus", "use")); cpu > 0 {
+		result["cpu_milli"] = cpu
+	}
+	slot, ok := quantityMiB(nested(item, "spec", "guest", "memorySlotSize"))
+	count := number(nested(item, "spec", "guest", "memorySlots", "use"))
+	if ok && count > 0 && count <= math.MaxInt32 && count == math.Trunc(count) && slot <= math.MaxInt64/int64(count) {
+		result["memory_mib"] = slot * int64(count)
+	}
+	if cpu := cpuMilli(nested(item, "status", "cpus")); cpu > 0 {
+		result["reported_cpu_milli"] = cpu
+	}
+	if memory, ok := quantityMiB(nested(item, "status", "memorySize")); ok {
+		result["reported_memory_mib"] = memory
+	}
+}
+
 func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]any {
 	result := map[string]any{"observed_state": "unknown", "observed_at": time.Now().UTC().Format(time.RFC3339Nano)}
 	apiKind := kind
@@ -278,8 +308,7 @@ func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]
 	} else {
 		result["observed_state"] = "starting"
 	}
-	result["cpu_milli"] = cpuMilli(nested(item, "spec", "guest", "cpus", "use"))
-	result["memory_mib"] = int(number(nested(item, "spec", "guest", "memorySlots", "use"))) * 1024
+	readVMResources(item, result)
 	result["pod_name"] = nested(item, "status", "podName")
 	result["node_name"] = nested(item, "status", "nodeName")
 	return result

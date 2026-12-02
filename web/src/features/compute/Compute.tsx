@@ -239,18 +239,32 @@ export function Compute({
               <span>{endpoint.runtime.phase || endpoint.workload_kind}</span>
             </div>
             <div className="stat-card">
-              <small>当前 CPU</small>
+              <small>VM 报告的 CPU</small>
               <strong>
-                {endpoint.runtime.cpu_milli == null ? '—' : `${endpoint.runtime.cpu_milli}m`}
+                {endpoint.runtime.reported_cpu_milli == null
+                  ? '—'
+                  : `${endpoint.runtime.reported_cpu_milli / 1000} vCPU`}
               </strong>
-              <span>Guest 已分配</span>
+              <span>
+                配置目标{' '}
+                {endpoint.runtime.cpu_milli == null
+                  ? '—'
+                  : endpoint.runtime.cpu_milli / 1000 + ' vCPU'}
+              </span>
             </div>
             <div className="stat-card">
-              <small>当前内存</small>
+              <small>VM 报告的内存</small>
               <strong>
-                {endpoint.runtime.memory_mib == null ? '—' : `${endpoint.runtime.memory_mib} MiB`}
+                {endpoint.runtime.reported_memory_mib == null
+                  ? '—'
+                  : `${endpoint.runtime.reported_memory_mib / 1024} GiB`}
               </strong>
-              <span>Guest 已分配</span>
+              <span>
+                配置目标{' '}
+                {endpoint.runtime.memory_mib == null
+                  ? '—'
+                  : endpoint.runtime.memory_mib / 1024 + ' GiB'}
+              </span>
             </div>
             <div className="stat-card">
               <small>配置版本</small>

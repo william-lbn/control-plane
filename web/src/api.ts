@@ -50,6 +50,8 @@ export type BranchService = {
   reason: string;
 };
 export type Runtime = {
+  reported_cpu_milli?: number;
+  reported_memory_mib?: number;
   observed_state: string;
   observed_at: string;
   phase?: string;
