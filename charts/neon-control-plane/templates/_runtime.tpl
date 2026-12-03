@@ -1,5 +1,7 @@
 {{- define "neonControl.runtimeEnv" -}}
+{{- if and (ne .Values.clusterDomain "cluster.local") (or .Values.managedAuth.enabled .Values.dataAPI.enabled) }}
 - {name: NEON_CLUSTER_DOMAIN, value: {{ .Values.clusterDomain | quote }}}
+{{- end }}
 {{- with .Values.objectStorage.internalTLS }}
 {{- $gateway := default (printf "%s-s3" (include "neonControl.name" $)) $.Values.objectStorage.s3.gatewayService }}
 {{- if or (not (hasPrefix (printf "minio.%s.svc." $.Release.Namespace) .minioDNS)) (not (or (eq .s3DNS $gateway) (hasPrefix (printf "%s.%s.svc." $gateway $.Release.Namespace) .s3DNS))) (eq .caSecret .s3ServerSecret) }}
