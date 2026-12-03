@@ -7,6 +7,11 @@
     "service"
   ],
   "properties": {
+    "clusterDomain": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    },
     "objectEntrances": {
       "type": "object",
       "minProperties": 2,

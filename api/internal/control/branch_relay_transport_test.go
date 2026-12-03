@@ -8,6 +8,7 @@ import (
 
 func TestNativeBranchRelayProjection(t *testing.T) {
 	p := dataAPITestPayload(t)
+	t.Setenv("NEON_CLUSTER_DOMAIN", "cluster.local")
 	t.Setenv("NEON_BRANCH_RELAY_CLIENT_DNS", "control-api.release.svc.cluster.local")
 	t.Setenv("NEON_AUTH_LAB_HTTP", "false")
 	t.Setenv("NEON_DATA_API_LAB_HTTP", "false")
@@ -39,5 +40,26 @@ func TestNativeBranchRelayProjection(t *testing.T) {
 	target, transport, err := branchRelayTarget(dataAPIName(p.BranchID), "release", "9080", "NEON_DATA_API_LAB_HTTP", 16)
 	if err != nil || target.Scheme != "http" || transport.TLSClientConfig != nil || target.Host != dataAPIName(p.BranchID)+".release.svc.cluster.local:9080" {
 		t.Fatal("explicit lab route changed")
+	}
+}
+
+func TestBranchRelayUsesConfiguredServiceDomain(t *testing.T) {
+	t.Setenv("NEON_CLUSTER_DOMAIN", "db.internal")
+	t.Setenv("NEON_BRANCH_RELAY_CLIENT_DNS", "control-api.workload.svc.db.internal")
+	t.Setenv("NEON_DATA_API_LAB_HTTP", "true")
+	if !branchRelayTLSConfigured() {
+		t.Fatal("custom domain must accept the matching client identity")
+	}
+	target, _, err := branchRelayTarget("branch-api", "workload", "9080", "NEON_DATA_API_LAB_HTTP", 2)
+	if err != nil || target.Host != "branch-api.workload.svc.db.internal:9080" {
+		t.Fatalf("unexpected custom relay target: %v (%v)", target, err)
+	}
+	t.Setenv("NEON_BRANCH_RELAY_CLIENT_DNS", "control-api.workload.svc.cluster.local")
+	if branchRelayTLSConfigured() {
+		t.Fatal("identity from another domain must not be accepted")
+	}
+	t.Setenv("NEON_CLUSTER_DOMAIN", "invalid..domain")
+	if _, _, err := branchRelayTarget("branch-api", "workload", "9080", "NEON_DATA_API_LAB_HTTP", 2); err == nil {
+		t.Fatal("invalid site domain must fail before dialing")
 	}
 }

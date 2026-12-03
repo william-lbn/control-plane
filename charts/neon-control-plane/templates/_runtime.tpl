@@ -1,4 +1,5 @@
 {{- define "neonControl.runtimeEnv" -}}
+- {name: NEON_CLUSTER_DOMAIN, value: {{ .Values.clusterDomain | quote }}}
 {{- with .Values.objectStorage.internalTLS }}
 {{- $gateway := default (printf "%s-s3" (include "neonControl.name" $)) $.Values.objectStorage.s3.gatewayService }}
 {{- if or (not (hasPrefix (printf "minio.%s.svc." $.Release.Namespace) .minioDNS)) (not (or (eq .s3DNS $gateway) (hasPrefix (printf "%s.%s.svc." $gateway $.Release.Namespace) .s3DNS))) (eq .caSecret .s3ServerSecret) }}
@@ -9,7 +10,7 @@
 {{- if not (and .Values.branchRelayClientSecret .Values.api.cookieSecure) }}
 {{- fail "Branch relay TLS requires branchRelayClientSecret and api.cookieSecure" }}
 {{- end }}
-- {name: NEON_BRANCH_RELAY_CLIENT_DNS, value: {{ printf "%s-api.%s.svc.cluster.local" (include "neonControl.name" .) .Release.Namespace | quote }}}
+- {name: NEON_BRANCH_RELAY_CLIENT_DNS, value: {{ printf "%s-api.%s.svc.%s" (include "neonControl.name" .) .Release.Namespace .Values.clusterDomain | quote }}}
 {{- end }}
 {{- if .Values.realtime.enabled }}
 {{- if not (and .Values.backendCredentials.enabled .Values.worker.enabled) }}

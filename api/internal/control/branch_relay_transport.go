@@ -1,23 +1,38 @@
 package control
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/william-lbn/control-plane/api/internal/branchrelay"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
+func branchRelayDomain() string {
+	if domain, configured := os.LookupEnv("NEON_CLUSTER_DOMAIN"); configured {
+		return domain
+	}
+	return "cluster.local"
+}
+
 func branchRelayTLSConfigured() bool {
 	name := os.Getenv("NEON_BRANCH_RELAY_CLIENT_DNS")
-	return name != "" && len(validation.IsDNS1123Subdomain(name)) == 0
+	domain := branchRelayDomain()
+	return len(validation.IsDNS1123Subdomain(domain)) == 0 &&
+		len(validation.IsDNS1123Subdomain(name)) == 0 && strings.HasSuffix(name, ".svc."+domain)
 }
 
 func branchRelayTarget(service, namespace, port, labFlag string, connections int) (*url.URL, *http.Transport, error) {
-	name := service + "." + namespace + ".svc.cluster.local"
+	domain := branchRelayDomain()
+	name := service + "." + namespace + ".svc." + domain
+	if len(validation.IsDNS1123Subdomain(domain)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
+		return nil, nil, errors.New("invalid branch relay service DNS")
+	}
 	target := &url.URL{Scheme: "https", Host: net.JoinHostPort(name, port)}
 	transport := &http.Transport{ResponseHeaderTimeout: 130 * time.Second, MaxConnsPerHost: connections, DisableKeepAlives: true, TLSHandshakeTimeout: 10 * time.Second}
 	if os.Getenv(labFlag) == "true" {
