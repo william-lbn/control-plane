@@ -46,7 +46,12 @@ func (p *dsgaCreationPlan) selectBirthTargets(input createPayload) error {
 	if !s.Automatic.Allows(policy.Target{VMMemoryBytes: low}) || !s.Automatic.Allows(policy.Target{VMMemoryBytes: high}) {
 		return errDSGAProjectBounds
 	}
-	if len(s.Targets) > 1 && low == s.Targets[0].VMMemoryBytes && high == s.Targets[len(s.Targets)-1].VMMemoryBytes {
+	if low == s.Targets[0].VMMemoryBytes && high == s.Targets[len(s.Targets)-1].VMMemoryBytes {
+		if len(s.Targets) == 1 {
+			// The complete single-memory policy already defines its startup state.
+			// Preserve the other buffer targets for cache-only transitions.
+			return p.validateSupply(input)
+		}
 		// The original complete release keeps its existing startup pool ceiling
 		// and its published startup order across creation and resume.
 		s.QualifiedBirthVersion = 0

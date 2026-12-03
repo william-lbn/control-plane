@@ -56,6 +56,18 @@ type computePilot struct {
 }
 
 func pilotSHA(raw []byte) string { v := sha256.Sum256(raw); return hex.EncodeToString(v[:]) }
+
+var safePilotErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func pilotCreationError(status int, body []byte) error {
+	var response struct {
+		Code string `json:"code"`
+	}
+	if len(body) <= 4096 && json.Unmarshal(body, &response) == nil && safePilotErrorCode.MatchString(response.Code) {
+		return fmt.Errorf("original project creation returned HTTP %d (%s); retain the same request key", status, response.Code)
+	}
+	return fmt.Errorf("original project creation returned HTTP %d; retain the same request key", status)
+}
 func (p computePilot) valid(now time.Time) error {
 	id := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$`)
 	hash := regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -414,7 +426,7 @@ func RunComputePilot(ctx context.Context) error {
 		return gateErr
 	}
 	if recorder.Code != http.StatusAccepted {
-		return fmt.Errorf("original project creation returned HTTP %d; retain the same request key", recorder.Code)
+		return pilotCreationError(recorder.Code, recorder.Body.Bytes())
 	}
 	var out struct {
 		Resource  struct{ ID string }

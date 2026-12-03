@@ -101,7 +101,11 @@ func (p dsgaCreationPlan) validateSupply(input createPayload) error {
 		return errDSGAProjectBounds
 	}
 	if s.QualifiedBirthVersion == 1 {
-		if s.Automatic.MinimumVMMemoryBytes != low || s.Automatic.MaximumVMMemoryBytes != high ||
+		// With one qualified VM size, the validated target set supplies
+		// both bounds even when the source policy omits explicit limits.
+		implicitSingleton := len(s.Targets) == 1 && s.Automatic.MinimumVMMemoryBytes == 0 &&
+			s.Automatic.MaximumVMMemoryBytes == 0
+		if (!implicitSingleton && (s.Automatic.MinimumVMMemoryBytes != low || s.Automatic.MaximumVMMemoryBytes != high)) ||
 			p.checkBirthTarget() != nil {
 			return errDSGACreationPlan
 		}
