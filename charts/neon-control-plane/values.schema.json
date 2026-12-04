@@ -7,6 +7,62 @@
     "service"
   ],
   "properties": {
+    "branchRelayCertificates": {
+      "oneOf": [
+        {
+          "type": "object",
+          "maxProperties": 0
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "issuerName",
+            "signingSecret",
+            "trustConfigMap",
+            "controllerNamespace",
+            "controllerServiceAccount",
+            "duration",
+            "renewBefore"
+          ],
+          "properties": {
+            "issuerName": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+            },
+            "signingSecret": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+            },
+            "trustConfigMap": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+            },
+            "controllerNamespace": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+            },
+            "controllerServiceAccount": {
+              "type": "string",
+              "maxLength": 63,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+            },
+            "duration": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,4}h$"
+            },
+            "renewBefore": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,4}h$"
+            }
+          }
+        }
+      ]
+    },
     "clusterDomain": {
       "type": "string",
       "maxLength": 253,

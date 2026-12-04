@@ -1,0 +1,137 @@
+{{- with .Values.branchRelayCertificates }}
+{{- $root := $ -}}
+{{- $name := include "neonControl.name" $root -}}
+{{- if or (not $root.Values.worker.enabled) (not (or $root.Values.managedAuth.enabled $root.Values.dataAPI.enabled)) (and $root.Values.managedAuth.enabled $root.Values.managedAuth.labHTTP) (and $root.Values.dataAPI.enabled $root.Values.dataAPI.labHTTP) }}
+{{- fail "branchRelayCertificates require a separated Worker and production TLS branch services" }}
+{{- end }}
+{{- if eq .controllerNamespace $root.Release.Namespace }}
+{{- fail "branch relay signing CA must be isolated from the product namespace" }}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ .issuerName | quote }}
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ .signingSecret | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-relay-issuer
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+rules:
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-relay-issuer
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-relay-issuer}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}-worker, namespace: {{ $root.Release.Namespace }}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .issuerName | quote }}
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [cert-manager.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [certificates]
+        scope: Namespaced
+  variables:
+    - name: matchesIssuer
+      expression: >-
+        (has(object.spec.issuerRef) && object.spec.issuerRef.name == '{{ .issuerName }}') ||
+        (oldObject != null && has(oldObject.spec.issuerRef) && oldObject.spec.issuerRef.name == '{{ .issuerName }}')
+    - name: branch
+      expression: >-
+        has(object.metadata.labels) && 'neon-control/branch-id' in object.metadata.labels ? object.metadata.labels['neon-control/branch-id'] : ''
+  validations:
+    - expression: >-
+        !variables.matchesIssuer ||
+        (request.namespace == '{{ $root.Release.Namespace }}' &&
+          has(object.spec.issuerRef) && object.spec.issuerRef.kind == 'ClusterIssuer' &&
+          object.spec.issuerRef.name == '{{ .issuerName }}' &&
+          object.spec.issuerRef.group == 'cert-manager.io' &&
+          request.userInfo.username == 'system:serviceaccount:{{ $root.Release.Namespace }}:{{ $name }}-worker' &&
+              variables.branch.matches('^br_[0-9a-f]{16}$') &&
+              (!has(object.spec.isCA) || !object.spec.isCA) &&
+              object.spec.usages.size() == 2 && 'server auth' in object.spec.usages && 'digital signature' in object.spec.usages &&
+              has(object.metadata.ownerReferences) && object.metadata.ownerReferences.size() == 1 &&
+              object.metadata.ownerReferences.all(o,
+                o.apiVersion == 'v1' && o.kind == 'Service' && o.uid != '' &&
+                has(o.controller) && o.controller &&
+                o.name in ['neon-auth-' + variables.branch.substring(3), 'neon-da-' + variables.branch.substring(3)] &&
+                object.metadata.name == o.name + '-relay-managed-tls' && object.spec.secretName == object.metadata.name &&
+                object.spec.dnsNames.size() == 1 && object.spec.dnsNames[0] == o.name + '.{{ $root.Release.Namespace }}.svc.{{ $root.Values.clusterDomain }}') &&
+              (!has(object.spec.commonName) || object.spec.commonName == '') &&
+              (!has(object.spec.ipAddresses) || object.spec.ipAddresses.size() == 0) &&
+              (!has(object.spec.emailAddresses) || object.spec.emailAddresses.size() == 0) &&
+              (!has(object.spec.uris) || object.spec.uris.size() == 0) &&
+              (!has(object.spec.otherNames) || object.spec.otherNames.size() == 0))
+      message: The branch relay issuer accepts only its site Worker's original Service certificates.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .issuerName | quote }}
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+spec:
+  policyName: {{ .issuerName | quote }}
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ printf "%s-requests" .issuerName | quote }}
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [cert-manager.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [certificaterequests]
+        scope: Namespaced
+  variables:
+    - name: matchesIssuer
+      expression: >-
+        (has(object.spec.issuerRef) && object.spec.issuerRef.name == '{{ .issuerName }}') ||
+        (oldObject != null && has(oldObject.spec.issuerRef) && oldObject.spec.issuerRef.name == '{{ .issuerName }}')
+  validations:
+    - expression: >-
+        !variables.matchesIssuer ||
+        (request.userInfo.username == 'system:serviceaccount:{{ .controllerNamespace }}:{{ .controllerServiceAccount }}' &&
+         request.namespace == '{{ $root.Release.Namespace }}' &&
+         has(object.spec.issuerRef) && object.spec.issuerRef.kind == 'ClusterIssuer' &&
+         object.spec.issuerRef.name == '{{ .issuerName }}' && object.spec.issuerRef.group == 'cert-manager.io')
+      message: Only the configured cert-manager controller may request a branch relay signature.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ printf "%s-requests" .issuerName | quote }}
+  labels:
+    {{- include "neonControl.labels" $root | nindent 4 }}
+spec:
+  policyName: {{ printf "%s-requests" .issuerName | quote }}
+  validationActions: [Deny]
+{{- end }}

@@ -1,4 +1,6 @@
 clusterDomain: cluster.local
+# Empty preserves the site-owned, manually issued relay leaves.
+branchRelayCertificates: {}
 
 # Product object bytes require an operator-provisioned dedicated S3 bucket.
 # config.json holds endpoint/bucket/region/access_key/secret_key/lab_http.

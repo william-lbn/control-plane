@@ -89,6 +89,12 @@ spec:
             {{- include "neonControl.providerEnv" (dict "root" . "private" true) | nindent 12 }}
             - {name: NEON_CONTROL_PROCESS_ROLE, value: worker}
             - {name: NEON_WORKER_BIND, value: ':8789'}
+            {{- with .Values.branchRelayCertificates }}
+            - {name: NEON_BRANCH_RELAY_SERVER_ISSUER, value: {{ .issuerName | quote }}}
+            - {name: NEON_BRANCH_RELAY_TRUST_CONFIGMAP, value: {{ .trustConfigMap | quote }}}
+            - {name: NEON_BRANCH_RELAY_CERT_DURATION, value: {{ .duration | quote }}}
+            - {name: NEON_BRANCH_RELAY_CERT_RENEW_BEFORE, value: {{ .renewBefore | quote }}}
+            {{- end }}
             {{- if .Values.backendCredentials.enabled }}
             - {name: NEON_BACKEND_CREDENTIAL_KEYS_FILE, value: /run/backend-keys/keyring.json}
             {{- end }}
