@@ -398,6 +398,12 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 		return err
 	}
 	if state == "failed" {
+		var qualifierFailure *qualificationFailureError
+		if errors.As(stepErr, &qualifierFailure) {
+			if err = appendQualificationFailure(ctx, finishTx, id, qualifierFailure.fact); err != nil {
+				return err
+			}
+		}
 		if action == "deploy_function" {
 			if _, err = finishTx.Exec(ctx, `UPDATE function_definitions SET state='degraded',updated_at=now()
  WHERE id=$1 AND project_id=$2 AND generation=(SELECT (payload->>'generation')::bigint FROM operations WHERE id=$3)

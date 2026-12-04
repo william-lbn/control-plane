@@ -171,6 +171,11 @@ func (b *dsgaCreationBinding) selectDSGAQualificationJob(ctx context.Context, cl
 			return actual, matched, nil
 		}
 
+		failure := observeQualificationFailure(ctx, clients, actual)
+		if err = b.keepQualificationFailure(ctx, failure); err != nil {
+			return nil, nil, &qualificationFailureError{failure, err}
+		}
+
 		retryKind, nextKind := dsgaQualificationRetryKinds(attempt)
 		next := first.DeepCopy()
 		next.Name = fmt.Sprintf("%s-r%d", first.Name, attempt)

@@ -677,6 +677,15 @@ func (s *server) operationRecord(ctx context.Context, id, project string) (recor
 		return nil, err
 	}
 	item["steps"] = steps
+	if dsgaCreationBaseAction(stringVal(item["action"])) != "" {
+		diagnostic, err := s.latestQualificationFailure(ctx, project, id)
+		if err != nil {
+			return nil, err
+		}
+		if diagnostic != nil {
+			item["latest_qualification_failure"] = diagnostic
+		}
+	}
 	return item, nil
 }
 func (s *server) operations(w http.ResponseWriter, r *http.Request) {
