@@ -264,7 +264,7 @@ func waitDSGAQualification(ctx context.Context, clients kubernetes.Interface, or
 		}
 		for _, c := range got.Status.Conditions {
 			if c.Type == batch.JobFailed && c.Status == core.ConditionTrue {
-				return zero, errDSGAQualificationJobFailed
+				return zero, &qualificationFailureError{observeQualificationFailure(ctx, clients, got), errDSGAQualificationJobFailed}
 			}
 		}
 		if got.Status.Succeeded == 1 {
