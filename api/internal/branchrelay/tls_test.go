@@ -108,3 +108,88 @@ func TestBranchRelayPeerIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedRelayReloadsOnlyTrustedSameBranchLeaf(t *testing.T) {
+	const serverDNS = "neon-da-0123456789abcdef.neon.svc.db.internal"
+	const clientDNS = "control-api.neon.svc.db.internal"
+	authority, peers := newIssuer(t, "branch-server"), newIssuer(t, "api-client")
+	clientDir := peers.credentials(t, []string{clientDNS}, x509.ExtKeyUsageClientAuth, "ca.crt", authority.pem)
+	projection := t.TempDir()
+	copy := func(target, source string) {
+		t.Helper()
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, entry := range []struct{ version, dns string }{
+		{"old", serverDNS}, {"wrong", "neon-da-1111111111111111.neon.svc.db.internal"}, {"renewed", serverDNS},
+	} {
+		source := authority.credentials(t, []string{entry.dns}, x509.ExtKeyUsageServerAuth, "client-ca.crt", peers.pem)
+		target := filepath.Join(projection, entry.version)
+		if err := os.Mkdir(target, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"tls.crt", "tls.key"} {
+			copy(filepath.Join(target, name), filepath.Join(source, name))
+		}
+	}
+	rotate := func(to string) {
+		t.Helper()
+		source := filepath.Join(projection, ".next")
+		if err := os.Symlink(to, source); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(source, filepath.Join(projection, "..data")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rotate("old")
+	for _, name := range []string{"tls.crt", "tls.key"} {
+		if err := os.Symlink(filepath.Join("..data", name), filepath.Join(projection, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, raw := range map[string][]byte{"client-ca.crt": peers.pem, "server-ca.crt": authority.pem} {
+		if err := os.WriteFile(filepath.Join(projection, name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serverTLS, err := ReloadingServerTLS(projection, clientDNS, serverDNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	stub.TLS = serverTLS
+	stub.StartTLS()
+	defer stub.Close()
+	clientTLS, err := ClientTLS(clientDir, serverDNS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS, DisableKeepAlives: true}, Timeout: 2 * time.Second}
+	fingerprint := func() string {
+		t.Helper()
+		response, err := client.Get(stub.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 204 {
+			t.Fatalf("status %d", response.StatusCode)
+		}
+		return string(response.TLS.PeerCertificates[0].Raw)
+	}
+	before := fingerprint()
+	rotate("wrong")
+	if got := fingerprint(); got != before {
+		t.Fatal("accepted a different branch identity")
+	}
+	rotate("renewed")
+	if got := fingerprint(); got == before {
+		t.Fatal("trusted renewed key and leaf were not loaded")
+	}
+}

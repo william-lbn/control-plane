@@ -47,14 +47,34 @@ func branchRelayTarget(service, namespace, port, labFlag string, connections int
 	return target, transport, nil
 }
 
-func addBranchRelayTLS(pod record, service, labFlag string) bool {
-	if os.Getenv(labFlag) == "true" || !branchRelayTLSConfigured() {
-		return false
+func addBranchRelayTLS(pod record, service, namespace, labFlag string) (bool, error) {
+	policy, err := branchRelayIssuerPolicy(labFlag)
+	if err != nil {
+		return false, err
 	}
-	c := pod["containers"].([]any)[0].(record)
-	c["env"] = append(c["env"].([]any), record{"name": "NEON_BRANCH_RELAY_CLIENT_DNS", "value": os.Getenv("NEON_BRANCH_RELAY_CLIENT_DNS")})
-	c["volumeMounts"] = append(c["volumeMounts"].([]any), record{"name": "relay-tls", "mountPath": branchrelay.ServerDir, "readOnly": true})
-	pod["volumes"] = append(pod["volumes"].([]any), record{"name": "relay-tls", "secret": record{"secretName": service + "-relay-tls", "defaultMode": 0440,
-		"items": []record{{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}, {"key": "client-ca.crt", "path": "client-ca.crt"}}}})
-	return true
+	if os.Getenv(labFlag) == "true" || !branchRelayTLSConfigured() {
+		return false, nil
+	}
+	container := pod["containers"].([]any)[0].(record)
+	container["env"] = append(container["env"].([]any), record{"name": "NEON_BRANCH_RELAY_CLIENT_DNS", "value": os.Getenv("NEON_BRANCH_RELAY_CLIENT_DNS")})
+	container["volumeMounts"] = append(container["volumeMounts"].([]any), record{"name": "relay-tls", "mountPath": branchrelay.ServerDir, "readOnly": true})
+	volume := record{"name": "relay-tls"}
+	files := []record{{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}}
+	if policy.issuer == "" {
+		volume["secret"] = record{"secretName": service + "-relay-tls", "defaultMode": 0440,
+			"items": append(files, record{"key": "client-ca.crt", "path": "client-ca.crt"})}
+	} else {
+		dns := service + "." + namespace + ".svc." + branchRelayDomain()
+		if len(validation.IsDNS1123Subdomain(dns)) != 0 {
+			return false, errors.New("invalid managed branch relay Service DNS")
+		}
+		container["env"] = append(container["env"].([]any), record{"name": "NEON_BRANCH_RELAY_SERVER_DNS", "value": dns})
+		volume["projected"] = record{"defaultMode": 0440, "sources": []record{
+			{"secret": record{"name": relayServingSecret(service), "items": files}},
+			{"configMap": record{"name": policy.trust, "items": []record{
+				{"key": "client-ca.crt", "path": "client-ca.crt"}, {"key": "server-ca.crt", "path": "server-ca.crt"}}}},
+		}}
+	}
+	pod["volumes"] = append(pod["volumes"].([]any), volume)
+	return true, nil
 }

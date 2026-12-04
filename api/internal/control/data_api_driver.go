@@ -485,7 +485,9 @@ func dataAPIDeployment(p dataAPIPayload, namespace string, enable bool) (map[str
 						postgrest,
 					}, "volumes": []any{authVolume, sqlVolume, map[string]any{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": "16Mi"}}}}}}}
 	pod := nested(deployment, "spec", "template", "spec").(map[string]any)
-	addBranchRelayTLS(pod, name, "NEON_DATA_API_LAB_HTTP")
+	if _, err := addBranchRelayTLS(pod, name, namespace, "NEON_DATA_API_LAB_HTTP"); err != nil {
+		return nil, err
+	}
 	if os.Getenv("NEON_DATA_API_VERIFY_WRITER_TLS") == "true" {
 		secret := os.Getenv("NEON_DATA_API_WRITER_CA_SECRET")
 		if secret == "" || os.Getenv("NEON_PG_TLS_MODE") != "verify-full" {
@@ -512,7 +514,11 @@ func (s *server) reconcileDataAPIWorkload(ctx context.Context, p dataAPIPayload,
 				return err
 			}
 		}
-		if _, err := s.kube.createOwned(ctx, "service", service, p.ProjectID, p.EndpointID); err != nil {
+		original, err := s.kube.createOwned(ctx, "service", service, p.ProjectID, p.EndpointID)
+		if err != nil {
+			return err
+		}
+		if err := s.ensureBranchRelayCertificate(ctx, original, name, p.BranchID, p.ProjectID, p.EndpointID, "NEON_DATA_API_LAB_HTTP"); err != nil {
 			return err
 		}
 	}

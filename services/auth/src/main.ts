@@ -93,7 +93,7 @@ const server = branchAuthListener(async (req, res) => {
       res.writeHead(503).end('{"error":"auth_runtime_unavailable"}');
     else res.destroy();
   }
-}, process.env.NEON_BRANCH_RELAY_CLIENT_DNS, config.allowLabHTTP);
+}, process.env.NEON_BRANCH_RELAY_CLIENT_DNS, config.allowLabHTTP, undefined, process.env.NEON_BRANCH_RELAY_SERVER_DNS);
 server.requestTimeout = 130000;
 server.headersTimeout = 10000;
 server.listen(9082, "0.0.0.0");

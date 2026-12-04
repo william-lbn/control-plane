@@ -173,6 +173,8 @@ func (k *kubeClient) path(kind, name string) string {
 		collection = "/api/v1/namespaces/" + n + "/configmaps"
 	case "service":
 		collection = "/api/v1/namespaces/" + n + "/services"
+	case "certificate":
+		collection = "/apis/cert-manager.io/v1/namespaces/" + n + "/certificates"
 	default:
 		panic("unknown Kubernetes kind")
 	}

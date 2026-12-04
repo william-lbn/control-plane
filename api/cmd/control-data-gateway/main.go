@@ -79,7 +79,11 @@ func main() {
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
 	failures := make(chan error, 2)
 	if peer := os.Getenv("NEON_BRANCH_RELAY_CLIENT_DNS"); peer != "" {
-		server.TLSConfig, err = branchrelay.ServerTLS(branchrelay.ServerDir, peer)
+		if service := os.Getenv("NEON_BRANCH_RELAY_SERVER_DNS"); service != "" {
+			server.TLSConfig, err = branchrelay.ReloadingServerTLS(branchrelay.ServerDir, peer, service)
+		} else {
+			server.TLSConfig, err = branchrelay.ServerTLS(branchrelay.ServerDir, peer)
+		}
 		if err != nil {
 			logger.Error("Data API branch listener trust unavailable")
 			os.Exit(1)

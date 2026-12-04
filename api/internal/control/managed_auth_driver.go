@@ -348,7 +348,11 @@ func managedAuthDeployment(p managedAuthPayload, namespace string, enable bool) 
 			"volumes":    []any{record{"name": "config", "secret": record{"secretName": p.SecretRef, "defaultMode": 0440, "items": []any{record{"key": "config.json", "path": "config.json"}}}}, record{"name": "ca", "secret": record{"secretName": env("NEON_AUTH_PG_CA_SECRET", ""), "defaultMode": 0440, "items": []any{record{"key": env("NEON_AUTH_PG_CA_KEY", "ca.crt"), "path": "ca.crt"}}}}, record{"name": "tmp", "emptyDir": record{"sizeLimit": "16Mi"}}},
 		}}}}
 	pod := nested(deployment, "spec", "template", "spec").(map[string]any)
-	if addBranchRelayTLS(pod, managedAuthName(p.BranchID), "NEON_AUTH_LAB_HTTP") {
+	tls, err := addBranchRelayTLS(pod, managedAuthName(p.BranchID), namespace, "NEON_AUTH_LAB_HTTP")
+	if err != nil {
+		return nil, err
+	}
+	if tls {
 		// kubelet HTTP probes cannot present the dedicated relay client certificate.
 		c := pod["containers"].([]any)[0].(record)
 		for _, probe := range []string{"readinessProbe", "livenessProbe"} {
@@ -373,7 +377,11 @@ func (s *server) reconcileManagedAuthWorkload(ctx context.Context, p managedAuth
 		return err
 	}
 	if enable {
-		if _, err := s.kube.createOwned(ctx, "service", record{"apiVersion": "v1", "kind": "Service", "metadata": record{"name": name, "labels": managedAuthLabels(p)}, "spec": record{"selector": map[string]string{"neon-control/managed-auth": p.BranchID}, "ports": []any{record{"name": "auth", "port": 9082, "targetPort": "auth"}}}}, p.ProjectID, p.EndpointID); err != nil {
+		service, err := s.kube.createOwned(ctx, "service", record{"apiVersion": "v1", "kind": "Service", "metadata": record{"name": name, "labels": managedAuthLabels(p)}, "spec": record{"selector": map[string]string{"neon-control/managed-auth": p.BranchID}, "ports": []any{record{"name": "auth", "port": 9082, "targetPort": "auth"}}}}, p.ProjectID, p.EndpointID)
+		if err != nil {
+			return err
+		}
+		if err := s.ensureBranchRelayCertificate(ctx, service, name, p.BranchID, p.ProjectID, p.EndpointID, "NEON_AUTH_LAB_HTTP"); err != nil {
 			return err
 		}
 	}
