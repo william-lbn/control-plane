@@ -117,30 +117,42 @@ func (s *server) readDSGAReaderCredentials(ctx context.Context, p createPayload,
 // 专用 Reader 观察连接不会扩大 dsgaBackendConnection 的 Writer 写入边界。
 // 使用原随机探针凭据和已发布的原 UID 代理路由；事务强制只读，真实 recovery
 // 与 Tenant/Timeline 必须匹配，VM/Pod/PG boot 在连接两侧重复核验。
-func (s *server) observeDSGAReaderRoles(ctx context.Context, runtime *dsgaEndpointRuntime, roles []dsgaReaderRole, expected dsgapi.Instance) error {
-	if runtime == nil || runtime.Payload.EndpointType != "read_only" {
+func (s *server) observeDSGAReaderRoles(ctx context.Context, runtime *dsgaEndpointRuntime, roles []dsgaReaderRole, expected dsgapi.Instance, checkLease func(context.Context) error) error {
+	if runtime == nil || runtime.Payload.EndpointType != "read_only" || checkLease == nil {
 		return errDSGAReaderCatalog
 	}
-	clients, vm, _, selected, err := s.readDSGABoundSelection(ctx, runtime)
-	if err != nil {
-		return err
+	var originalPod, password string
+	verify := func(ctx context.Context) error {
+		clients, vm, _, selected, err := s.readDSGABoundSelection(ctx, runtime)
+		if err != nil {
+			return err
+		}
+		if selected.Instance != expected || vm.Status.PodName == "" ||
+			(originalPod != "" && vm.Status.PodName != originalPod) {
+			return errDSGAReaderCatalog
+		}
+		originalPod = vm.Status.PodName
+		secret, err := clients.CoreV1().Secrets(vm.Namespace).Get(ctx, vm.Name+"-credentials", metav1.GetOptions{})
+		if err != nil {
+			return errDSGACredentialSource
+		}
+		password, err = readDSGABoundProbePassword(secret, runtime)
+		if err != nil {
+			return err
+		}
+		return checkLease(ctx)
 	}
-	if selected.Instance != expected {
-		return errDSGAReaderCatalog
+	dial := func(ctx context.Context) (*pgx.Conn, error) {
+		return connectSQL(ctx, s.proxyHost, s.proxyPort, "control_probe", password, "postgres", selector(runtime.Payload.EndpointID))
 	}
-	secret, err := clients.CoreV1().Secrets(vm.Namespace).Get(ctx, vm.Name+"-credentials", metav1.GetOptions{})
-	if err != nil {
-		return errDSGACredentialSource
-	}
-	password, err := readDSGABoundProbePassword(secret, runtime)
-	if err != nil {
-		return err
-	}
-	conn, err := connectSQL(ctx, s.proxyHost, s.proxyPort, "control_probe", password, "postgres", selector(runtime.Payload.EndpointID))
+	conn, err := waitDSGAReaderConnection(ctx, verify, dial)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(context.Background())
+	if err := checkLease(ctx); err != nil {
+		return err
+	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
@@ -161,10 +173,38 @@ func (s *server) observeDSGAReaderRoles(ctx context.Context, runtime *dsgaEndpoi
 		return err
 	}
 	_, fresh, _, latest, err := s.readDSGABoundSelection(ctx, runtime)
-	if err != nil || fresh.UID != vm.UID || fresh.Status.PodName != vm.Status.PodName || latest.Instance != selected.Instance {
+	if err != nil || string(fresh.UID) != runtime.VMUID || fresh.Status.PodName != originalPod || latest.Instance != expected {
 		return errDSGAReaderCatalog
 	}
 	return nil
+}
+
+// The publication context owns the overall deadline. Recheck the original
+// identity and lease before every dial. A session-stage SET or any later SQL
+// can already have been sent, so only startup connection failures are retried.
+func waitDSGAReaderConnection(ctx context.Context, verify func(context.Context) error, dial func(context.Context) (*pgx.Conn, error)) (*pgx.Conn, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := verify(ctx); err != nil {
+			return nil, err
+		}
+		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+		conn, err := dial(attempt)
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		failure := classifySQLFailure(err)
+		if failure.stage != "connect" || !failure.retryable ||
+			(failure.class != "connection" && failure.class != "timeout") {
+			return nil, err
+		}
+		if err := waitDSGAStartupPoll(ctx); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // Reader 初次创建及原 suspension 恢复共用入口。原 branch 行锁串行化目录准入；不持有
@@ -220,7 +260,10 @@ func (binding *dsgaCreationBinding) publishReaderCatalog(ctx context.Context, in
 	if err != nil {
 		return err
 	}
-	if err = s.observeDSGAReaderRoles(ctx, runtime, roles, expected); err != nil {
+	checkLease := func(ctx context.Context) error {
+		return binding.checkLease(ctx, tx)
+	}
+	if err = s.observeDSGAReaderRoles(ctx, runtime, roles, expected, checkLease); err != nil {
 		return err
 	}
 	authorize := func(ctx context.Context) error {

@@ -230,7 +230,7 @@ func (binding *dsgaCreationBinding) publishResumedReaderCatalog(ctx context.Cont
 			return e
 		}
 	}
-	if err = s.observeDSGAReaderRoles(ctx, runtime, roles, expected); err != nil {
+	if err = s.observeDSGAReaderRoles(ctx, runtime, roles, expected, authorizeOriginal); err != nil {
 		return err
 	}
 	if err = publishDSGAReaderRoles(ctx, s.kube, in, credentials, authorizeAll); err != nil {

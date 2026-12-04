@@ -5,11 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -363,5 +366,97 @@ func TestDSGAReaderCatalogBranchLockKeepsLeaseLive(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("catalog admission did not resume after the branch lock was released")
+	}
+}
+
+func TestDSGAReaderConnectionRetriesColdStartupOnOriginalIdentity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*dsgaStartupPollInterval)
+	defer cancel()
+	var checks, dials int
+	real := &pgx.Conn{}
+	conn, err := waitDSGAReaderConnection(ctx, func(context.Context) error {
+		checks++
+		return nil
+	}, func(attempt context.Context) (*pgx.Conn, error) {
+		dials++
+		deadline, ok := attempt.Deadline()
+		if !ok || time.Until(deadline) > 10*time.Second {
+			t.Fatal("dial deadline exceeded the original budget")
+		}
+		if dials == 1 {
+			return nil, sqlExecutionError{"connect", &pgconn.PgError{Code: "XX000"}}
+		}
+		if dials == 2 {
+			return nil, sqlExecutionError{"connect", context.DeadlineExceeded}
+		}
+		return real, nil
+	})
+	if err != nil || conn != real || checks != 3 || dials != 3 {
+		t.Fatalf("expected two startup retries and a check at every dial, checks=%d dials=%d err=%v", checks, dials, err)
+	}
+}
+
+func TestDSGAReaderConnectionNeverRetriesAuthenticationOrSentSQL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"auth", sqlExecutionError{"connect", &pgconn.PgError{Code: "28P01"}}},
+		{"proxy auth", sqlExecutionError{"connect", &pgconn.PgError{Code: "XX000", Message: "password authentication failed for user control_probe"}}},
+		{"config", sqlExecutionError{"configuration", io.EOF}},
+		{"session set", sqlExecutionError{"session", io.EOF}},
+		{"query", sqlExecutionError{"query", context.DeadlineExceeded}},
+		{"rows", sqlExecutionError{"rows", &pgconn.PgError{Code: "XX000"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dials := 0
+			_, got := waitDSGAReaderConnection(context.Background(), func(context.Context) error { return nil }, func(context.Context) (*pgx.Conn, error) {
+				dials++
+				if dials > 1 {
+					t.Fatal("non-retryable operation dialed again")
+				}
+				return nil, tc.err
+			})
+			if got != tc.err || dials != 1 {
+				t.Fatalf("terminal error changed: dials=%d err=%v", dials, got)
+			}
+		})
+	}
+}
+
+func TestDSGAReaderConnectionStopsOnLeaseOrOriginalIdentityLoss(t *testing.T) {
+	for _, expected := range []error{errLeaseLost, errDSGAReaderCatalog, errDSGACredentialSource} {
+		t.Run(expected.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*dsgaStartupPollInterval)
+			defer cancel()
+			checks, dials := 0, 0
+			_, err := waitDSGAReaderConnection(ctx, func(context.Context) error {
+				checks++
+				if checks > 1 {
+					return expected
+				}
+				return nil
+			}, func(context.Context) (*pgx.Conn, error) {
+				dials++
+				return nil, sqlExecutionError{"connect", io.EOF}
+			})
+			if !errors.Is(err, expected) || checks != 2 || dials != 1 {
+				t.Fatalf("changed original scope: checks=%d dials=%d err=%v", checks, dials, err)
+			}
+		})
+	}
+}
+
+func TestDSGAReaderConnectionHonorsOriginalDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), dsgaStartupPollInterval/3)
+	defer cancel()
+	dials := 0
+	_, err := waitDSGAReaderConnection(ctx, func(context.Context) error { return nil }, func(attempt context.Context) (*pgx.Conn, error) {
+		dials++
+		<-attempt.Done()
+		return nil, sqlExecutionError{"connect", attempt.Err()}
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || dials != 1 {
+		t.Fatalf("connection outlived its original deadline, dials=%d err=%v", dials, err)
 	}
 }
