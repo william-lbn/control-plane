@@ -54,12 +54,34 @@ func TestCompleteSingletonBirthRetainsCacheTransitions(t *testing.T) {
 	}
 }
 
+// 校验默认 CI 夹具能被产品目录解析器接受，真实 HTTP 元数据库测试也复用同一路径。
+func TestQualifiedBirthFixedCatalogFixture(t *testing.T) {
+	for _, pg := range []uint32{17, 18} {
+		t.Run("PG"+strconv.Itoa(int(pg)), func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/qualified_birth/fixed-pg" + strconv.Itoa(int(pg)) + ".json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var catalog dsgaRuntimeCatalog
+			if err := decodeDSGAObject(raw, &catalog); err != nil || len(catalog.Releases) != 5 {
+				t.Fatal("invalid four-profile release and private test candidate", err)
+			}
+			trial := catalog.Releases[4]
+			setDSGACatalog(t, catalog)
+			row, err := selectDSGAFlavorPolicy(trial.Creation.Namespace, pg, trial.Region, trial.Creation.FlavorID)
+			if err != nil || !reflect.DeepEqual(row, trial) {
+				t.Fatal("default CI catalog is not accepted by the runtime parser", err)
+			}
+		})
+	}
+}
+
 func TestQualifiedBirthHTTPPreservesPublishedFixedTrials(t *testing.T) {
 	for _, pg := range []uint32{17, 18} {
 		t.Run("PG"+strconv.Itoa(int(pg)), func(t *testing.T) {
 			path := os.Getenv("DSGA_TEST_FIXED_CATALOG_PG" + strconv.Itoa(int(pg)))
 			if path == "" {
-				t.Skip("published site fixtures supplied by release verification")
+				path = "testdata/qualified_birth/fixed-pg" + strconv.Itoa(int(pg)) + ".json"
 			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
