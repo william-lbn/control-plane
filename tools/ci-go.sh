@@ -66,6 +66,23 @@ if [[ "$NEON_GO_SHARD_INDEX" == 0 && "$task_exit" == 0 ]]; then
   fi
 fi
 set -e
+# 导出失败或跳过的用例名到 CI 注解，便于在无完整日志权限时定位原断言。
+node --input-type=module - "$task_evidence/tests.jsonl" <<'JS'
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
+const tests = new Set();
+for await (const line of createInterface({ input: createReadStream(process.argv[2]) })) {
+  let entry;
+  try { entry = JSON.parse(line); } catch { continue; }
+  if (entry.Action !== 'fail' && entry.Action !== 'skip') continue;
+  if (typeof entry.Test !== 'string' || !/^Test[A-Za-z0-9_]{1,160}(?:\/|$)/.test(entry.Test)) continue;
+  const name = entry.Test.split('/', 1)[0];
+  const note = `${entry.Action}: ${name}`;
+  if (tests.has(note)) continue;
+  tests.add(note);
+  if (tests.size <= 20) console.log(`::error title=Go test contract::${note}`);
+}
+JS
 contract_selected=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tests.includes("TestDSGARendererNativeContractExport")'   "$task_evidence/control-shard.json")
 if [[ "$contract_selected" == true ]]; then
   test -s "$NEON_DSGA_RENDERER_CONTRACT"

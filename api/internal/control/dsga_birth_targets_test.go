@@ -162,7 +162,7 @@ func TestQualifiedBirthFreezesOnlySourceTargets(t *testing.T) {
 func TestQualifiedBirthReleaseProfiles(t *testing.T) {
 	path := os.Getenv("DSGA_TEST_BIRTH_PROFILES")
 	if path == "" {
-		t.Skip("release fixture is supplied by the package build")
+		path = "testdata/qualified_birth/profiles.json"
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
