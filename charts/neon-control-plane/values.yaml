@@ -137,6 +137,9 @@ backendCredentials:
   labHTTP: false
 realtime:
   enabled: false
+  # Existing dedicated Namespace provisioned and cleaned by the site operator.
+  # Empty retains the original Helm-managed Namespace for direct chart users.
+  credentialNamespace: ''
   subscriptionLimit: 0
   sourceLimit: 0
 dataAPI:
