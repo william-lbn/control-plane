@@ -25,7 +25,9 @@ function json(response, value, status = 200, headers = {}) { response.writeHead(
 test('Catalog covers the exact API once and cursors bind filter and source', () => {
   // Keep the catalog count synchronized with the current complete API surface.
   // This is a test contract only; the API implementation is unchanged.
-  assert.equal(operations.length, 324);
+  assert.equal(operations.length, 325);
+  assert.equal(describe('getEndpointSizing').path, '/api/v1/projects/{project}/endpoints/{endpoint}/sizing');
+  assert.equal(describe('getEndpointSizing').read_only, true);
   assert.equal(describe('getEndpointMemoryAutoscaling').path,
     '/api/v1/projects/{project}/endpoints/{endpoint}/autoscaling');
   assert.equal(describe('getEndpointMemoryAutoscaling').read_only, true);
@@ -35,7 +37,7 @@ test('Catalog covers the exact API once and cursors bind filter and source', () 
     for (const item of result.items) { assert(!seen.has(item.operation_id)); seen.add(item.operation_id); ids.push(item.operation_id); }
     cursor = result.next_cursor;
   } while (cursor);
-  assert.equal(ids.length, 324);
+  assert.equal(ids.length, operations.length);
   const first = search({ limit: 1 });
   assert.throws(() => search({ query: 'different', cursor: first.next_cursor }), /mismatched/);
   assert.equal(describe('getProject').path, '/api/v1/projects/{project}');
