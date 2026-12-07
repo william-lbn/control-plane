@@ -224,6 +224,7 @@ export function ProjectWorkspace({
         key={projectId}
         projectId={projectId}
         branches={branches}
+        endpoints={endpoints}
         canEdit={canEdit}
         canAdmin={canAdmin}
         showError={showError}

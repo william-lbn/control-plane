@@ -201,9 +201,7 @@ export function ObjectStorage({
         setObjects([]);
         setSelectedKeys([]);
         setNotice(
-          disable
-            ? '对象存储已禁用；目录与文件保留，旧下载链接失效。'
-            : '对象存储已启用。加载存储桶将按需唤醒 Compute。',
+          disable ? '对象存储已禁用；目录与文件保留，旧下载链接失效。' : '对象存储已启用。',
         );
       }
     });

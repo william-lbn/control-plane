@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { api, projectPath } from '../../api';
-import type { Branch, Operation, Page } from '../../api';
+import { api, projectPath, route } from '../../api';
+import type { Branch, Endpoint, Operation, Page } from '../../api';
 import { Empty, PageHeading } from '../../shared/ui';
 import { newRequestKey } from '../../shared/requestKey';
 import { CatalogRename } from './CatalogRename';
@@ -37,12 +37,14 @@ function initialCatalogBranch(projectId: string, branches: Branch[]) {
 export function Catalog({
   projectId,
   branches,
+  endpoints,
   canEdit,
   canAdmin,
   showError,
 }: {
   projectId: string;
   branches: Branch[];
+  endpoints: Endpoint[];
   canEdit: boolean;
   canAdmin: boolean;
   showError: (error: unknown) => void;
@@ -172,6 +174,14 @@ export function Catalog({
       />
     );
   const editableRoles = roles.filter((r) => r.managed && !r.protected && r.state === 'ready');
+  const writerSuspended = endpoints.some(
+    (endpoint) =>
+      endpoint.project_id === projectId &&
+      endpoint.branch_id === branch &&
+      endpoint.endpoint_type === 'read_write' &&
+      endpoint.state === 'suspended' &&
+      endpoint.observed_state === 'suspended',
+  );
   return (
     <>
       <PageHeading
@@ -213,7 +223,13 @@ export function Catalog({
               ))}
           </select>
         </label>
-        <span>{loading ? '正在读取目录，休眠 Compute 会自动唤醒…' : '通过读写 Endpoint 管理'}</span>
+        {writerSuspended ? (
+          <span>
+            分支的读写 Compute 已暂停。<a href={route(projectId, 'compute')}>查看唤醒操作</a>
+          </span>
+        ) : (
+          <span>{loading ? '正在读取目录…' : '通过读写 Endpoint 管理'}</span>
+        )}
       </div>
       {operation && (
         <div className="panel catalog-operation" role="status">
