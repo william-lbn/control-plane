@@ -312,9 +312,14 @@ func (k *kubeClient) runtimeResource(ctx context.Context, kind, name string) (ma
 	result["phase"] = phase
 	result["workload_uid"] = nested(item, "metadata", "uid")
 	result["workload_created_at"] = nested(item, "metadata", "creationTimestamp")
-	if phase == "Running" || phase == "Scaling" {
+	switch phase {
+	case "Running", "Scaling":
 		result["observed_state"] = "active"
-	} else {
+	case "Failed":
+		result["observed_state"] = "failed"
+	case "Succeeded":
+		result["observed_state"] = "succeeded"
+	default:
 		result["observed_state"] = "starting"
 	}
 	readVMResources(item, result)
