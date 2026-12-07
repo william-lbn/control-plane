@@ -208,6 +208,10 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/dsg/v1/capabilities", "/dsg/v1/memory", "/dsg/v1/cache/observation", "/dsg/v1/cache/logical-demand", "/dsg/v1/initialization", "/dsg/v1/budget/shared", "/dsg/v1/work/state", "/dsg/v1/connections/state", "/dsg/v1/work/prepared", "/dsg/v1/work/dsm", "/dsg/v1/resource/identity", "/dsg/v1/resource/process", "/dsg/v1/resource/state", "/dsg/v1/resource/migration-idle":
 		known = r.Method == http.MethodGet
+	case dsgaPrewarmPath:
+		execution, known = r.Method == http.MethodPost, r.Method == http.MethodGet || r.Method == http.MethodPost
+	case dsgaPrewarmStatusPath, dsgaPrewarmCancelPath:
+		known = r.Method == http.MethodPost
 	case "/dsg/v1/resize", "/dsg/v1/issuer/fence", "/dsg/v1/resource/fence", "/dsg/v1/resource/apply", "/dsg/v1/resource/replay-original", "/dsg/v1/resource/normal-apply", "/dsg/v1/resource/normal-replay-original", "/dsg/v1/resource/normal-recover", "/dsg/v1/resource/array-authorize", "/dsg/v1/resource/array-replay-original":
 		execution, known = true, r.Method == http.MethodPost
 	case "/dsg/v1/resize/status", "/dsg/v1/resize/cancel",
@@ -321,6 +325,11 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/dsg/v1/suspension/drain" && !validDSGASuspensionDrain(body, snapshot.State()) {
+		deny(http.StatusForbidden)
+		return
+	}
+	if isDSGAPrewarmPath(r.URL.Path) && !validDSGAPrewarmProxy(r.Method, r.URL.Path, body, claims, snapshot.State(),
+		snapshot.VirtualMachine().Annotations[dsgaPrewarmOwnerAnnotation]) {
 		deny(http.StatusForbidden)
 		return
 	}
