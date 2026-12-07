@@ -86,6 +86,13 @@ func validateDSGAProjectPolicy(namespace string, policy dsgaProjectPolicy) (dsga
 	if policy.Creation.VM.generic() && (policy.Creation.NativeBootstrapVersion.selected() != 3 || policy.Creation.VM.ResourceLimits.SystemMemoryMaxBytes == 0 || policy.Creation.VM.GenericGuest.validateNative(policy.Creation.postgresVersion(), policy.Creation.Budget) != nil) {
 		return policy, errDSGACreationPlan
 	}
+	if cache := policy.Creation.VM.cacheAllocationProfile(); cache != nil {
+		supply := policy.Creation.VM.supply()
+		if policy.Bounds.MinMem != policy.Bounds.MaxMem || dsgapi.Uint64(policy.Bounds.MinMem)<<20 != supply.Targets[0].VMMemoryBytes ||
+			cache.validateBoot(policy.Creation.Budget) != nil {
+			return policy, errDSGACreationPlan
+		}
+	}
 	if policy.Creation.RetainedCatalog && !policy.Creation.VM.generic() {
 		return policy, errDSGACreationPlan
 	}

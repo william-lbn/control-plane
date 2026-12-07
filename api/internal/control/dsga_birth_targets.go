@@ -24,6 +24,12 @@ func (p dsgaCreationPlan) checkBirthTarget() error {
 		}
 		return nil
 	}
+	if s.CacheAllocation != nil {
+		if s.validate() != nil || s.Targets[0].NormalMemoryMaxBytes != limits.MemoryMaxBytes {
+			return errDSGACreationPlan
+		}
+		return s.CacheAllocation.validateBoot(p.Budget)
+	}
 	if len(s.Automatic.Targets) == 0 {
 		return errDSGACreationPlan
 	}
@@ -45,7 +51,7 @@ func (p *dsgaCreationPlan) selectBirthTargets(input createPayload) error {
 		p.VM.GenericGuest.validateNative(p.PostgresVersion, p.Budget) != nil {
 		return errDSGACreationPlan
 	}
-	if p.VM.CompactBoot != nil {
+	if p.VM.fixedMemoryProfile() {
 		return p.validateSupply(input)
 	}
 	// Startup pool capacity can exceed the low target in older HugeTLB

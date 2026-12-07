@@ -63,6 +63,9 @@ func readDSGARuntimePolicies(namespace string) ([]dsgaProjectPolicy, error) {
 		}
 		identity := key{policy.Creation.PostgresVersion, policy.Region}
 		flavor := policy.Creation.FlavorID
+		if policy.Creation.VM.cacheAllocationProfile() != nil && (catalog.ProtocolVersion < 3 || policy.DefaultFlavor) {
+			return nil, errDSGACreationPlan
+		}
 		if catalog.ProtocolVersion < 3 && (policy.DefaultFlavor || flavor != "") ||
 			catalog.ProtocolVersion == 3 && flavor == "" {
 			return nil, errDSGACreationPlan
@@ -146,7 +149,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
 			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
 			MemoryBirthRanges: birthRanges[i]}
-		if p.Creation.VM.CompactBoot != nil {
+		if p.Creation.VM.fixedMemoryProfile() {
 			option.MemoryScaling = "fixed"
 		}
 		if option.MemoryBirthRanges != nil && len(*option.MemoryBirthRanges) == 0 {

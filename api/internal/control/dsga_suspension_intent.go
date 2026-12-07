@@ -172,7 +172,7 @@ func (s *server) selectDSGASuspension(ctx context.Context, id, worker string, p 
 		if err != nil {
 			return empty, err
 		}
-		proposed, err := newDSGASuspensionIntent(id, vm, cm, current, pod, node, binding, e.Plan.VM.CompactBoot != nil)
+		proposed, err := newDSGASuspensionIntent(id, vm, cm, current, pod, node, binding, e.Plan.VM.fixedMemoryProfile())
 		if err != nil {
 			return empty, err
 		}

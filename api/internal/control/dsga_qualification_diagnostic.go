@@ -215,7 +215,7 @@ func appendQualificationFailure(ctx context.Context, tx pgx.Tx, operationID stri
 	kind := qualificationFailurePrefix + managedSQLDigest([]byte(f.JobUID))
 	tag, err := tx.Exec(ctx, `INSERT INTO dsga_creation_supply_facts(operation_id,kind,value)
  SELECT $1,$2,$3::jsonb WHERE EXISTS(SELECT 1 FROM dsga_creation_supply_facts
- WHERE operation_id=$1 AND (kind='qualification_job' OR kind ~ '^qualification_job_retry_[1-9][0-9]{0,9}$')
+ WHERE operation_id=$1 AND (kind IN ('qualification_job','cache_qualification_job') OR kind ~ '^qualification_job_retry_[1-9][0-9]{0,9}$')
  AND value->>'uid'=$4) ON CONFLICT(operation_id,kind) DO NOTHING`, operationID, kind, string(raw), string(f.JobUID))
 	if err != nil || tag.RowsAffected() == 1 {
 		return err

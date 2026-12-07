@@ -17,6 +17,7 @@ import (
 type dsgaSupplyProfile struct {
 	// Version 1 is published only with a Runner/Owner release supporting
 	// qualification of the selected birth geometry, including one target.
+	CacheAllocation           *dsgaCacheAllocationProfile           `json:"cache_allocation,omitempty"`
 	QualifiedBirthVersion     uint32                                `json:"qualified_birth_version,omitempty"`
 	AgentNamespace            string                                `json:"agent_namespace"`
 	AgentServiceAccount       string                                `json:"agent_service_account"`
@@ -45,6 +46,10 @@ func (p *dsgaSupplyProfile) validate() error {
 		(p.AdapterServiceAccount != "" && p.AdapterServiceAccount != "neon-control-adapter") ||
 		dsgapi.ValidateID(p.NodeReadClusterRole, "node read role") != nil || !filepath.IsAbs(p.ResourceReadHostDirectory) || filepath.Clean(p.ResourceReadHostDirectory) != p.ResourceReadHostDirectory ||
 		p.ResourceReadHostDirectory == "/" || len(validation.IsDNS1123Subdomain(p.ResourceReadSocketName)) != 0 || len(p.HostLeases) < 1 || len(p.HostLeases) > 128 || len(p.Targets) < 1 || len(p.Targets) > 32 {
+		return errDSGACreationPlan
+	}
+	if p.CacheAllocation != nil && (p.ProtocolVersion != 1 || p.QualifiedBirthVersion != 1 ||
+		len(p.Targets) != 1 || p.hasAutomaticPolicy() || p.CacheAllocation.validate(p.Targets[0].VMMemoryBytes) != nil) {
 		return errDSGACreationPlan
 	}
 	if p.hasAutomaticPolicy() {
@@ -90,6 +95,12 @@ func (p *dsgaSupplyProfile) clone() *dsgaSupplyProfile {
 		v.Targets[i].HugePools = slices.Clone(p.Targets[i].HugePools)
 	}
 	v.Automatic.Targets = slices.Clone(p.Automatic.Targets)
+	if p.CacheAllocation != nil {
+		cache := *p.CacheAllocation
+		cache.Targets = slices.Clone(cache.Targets)
+		cache.Transitions = slices.Clone(cache.Transitions)
+		v.CacheAllocation = &cache
+	}
 	return &v
 }
 func (v dsgaVMProfile) supply() *dsgaSupplyProfile {
@@ -113,6 +124,12 @@ func (p dsgaCreationPlan) validateSupply(input createPayload) error {
 		return errDSGAProjectBounds
 	}
 	if p.VM.CompactBoot != nil {
+		return p.checkBirthTarget()
+	}
+	if s.CacheAllocation != nil {
+		if low != high || p.MemorySlotBytes == 0 || uint64(low)%p.MemorySlotBytes != 0 {
+			return errDSGAProjectBounds
+		}
 		return p.checkBirthTarget()
 	}
 	if s.QualifiedBirthVersion == 1 {

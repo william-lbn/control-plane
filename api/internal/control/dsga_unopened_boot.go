@@ -42,7 +42,7 @@ func (s *server) verifyDSGAUnopenedBoot(ctx context.Context, clients kubernetes.
  AND o.lease_owner IS NULL AND o.lease_expires_at IS NULL
  AND i.vm_uid=$2 AND i.config_uid=$3 AND i.management_service_uid=$4 AND i.credentials_uid=$5
  AND NOT EXISTS (SELECT 1 FROM dsga_creation_supply_facts f WHERE f.operation_id=o.id
-  AND (f.kind IN ('qualification_result','runtime_selection')
+  AND (f.kind IN ('qualification_result','runtime_selection','cache_collector_config','cache_qualification_job','cache_qualification_result')
    OR starts_with(f.kind,'qualification_retry_') OR starts_with(f.kind,'qualification_job_retry_')))`,
 		operation, string(vm.UID), configUID, serviceUID, plan.Credentials.UID).Scan(&receipt, &originalJob)
 	if err != nil {

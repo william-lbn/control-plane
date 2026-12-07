@@ -107,7 +107,9 @@ func (v dsgaVMProfile) validate() error {
 		(v.ProtocolVersion != 6 && v.RuntimeContractVersion != 0) {
 		return errDSGACreationPlan
 	}
-	if supply := v.supply(); supply != nil && supply.hasAutomaticPolicy() != (v.CompactBoot == nil) {
+	if supply := v.supply(); supply != nil && (supply.hasAutomaticPolicy() == v.fixedMemoryProfile() ||
+		supply.CacheAllocation != nil && (v.CompactBoot != nil || v.GenericGuest.usesRuntime4() || v.ProtocolVersion < 5 ||
+			!v.cacheAllocationZeroPools())) {
 		return errDSGACreationPlan
 	}
 	if v.validateCompactProfile() != nil {

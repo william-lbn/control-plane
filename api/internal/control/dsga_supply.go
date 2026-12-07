@@ -87,8 +87,17 @@ func dsgaQualificationJob(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, nodeUI
 		}
 		protocol = 3
 	}
-	cfg := qualificationissuer.CollectorConfig{ProtocolVersion: protocol, Binding: journal.Binding{Namespace: vm.Namespace, Name: vm.Name, VMUID: vm.UID, Incarnation: plan.Incarnation}, NodeName: vm.Status.Node, NodeUID: nodeUID,
+	return dsgaQualificationWorkload(vm, plan, name, newDSGACollectorConfig(vm, plan, nodeUID, protocol))
+}
+
+func newDSGACollectorConfig(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, nodeUID string, protocol uint32) qualificationissuer.CollectorConfig {
+	s := plan.VM.supply()
+	return qualificationissuer.CollectorConfig{ProtocolVersion: protocol, Binding: journal.Binding{Namespace: vm.Namespace, Name: vm.Name, VMUID: vm.UID, Incarnation: plan.Incarnation}, NodeName: vm.Status.Node, NodeUID: nodeUID,
 		ControlSocketPath: "/run/dsga-resource/" + s.ResourceReadSocketName, TimeoutSeconds: 120, OutputDirectory: "/out/evidence", Targets: s.Targets}
+}
+
+func dsgaQualificationWorkload(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, name string, cfg qualificationissuer.CollectorConfig) (*core.ConfigMap, *batch.Job, error) {
+	s := plan.VM.supply()
 	if cfg.Validate() != nil {
 		return nil, nil, errDSGACreationPlan
 	}
@@ -165,28 +174,7 @@ func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsg
 	if err != nil {
 		return err
 	}
-	cmAPI := clients.CoreV1().ConfigMaps(s.PlatformNamespace)
-	configRaw, err := current.supplyFact(ctx, "collector_config", nil)
-	if err != nil {
-		return err
-	}
-	var stored dsgaSupplyObject
-	if configRaw != nil && json.Unmarshal(configRaw, &stored) != nil {
-		return errDSGACreationIdentity
-	}
-	actual, err := cmAPI.Get(ctx, config.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) && configRaw == nil {
-		actual = &core.ConfigMap{}
-		err = clients.CoreV1().RESTClient().Post().Namespace(s.PlatformNamespace).Resource("configmaps").Body(config).MaxRetries(0).Do(ctx).Into(actual)
-	}
-	if err != nil {
-		return err
-	}
-	if actual.UID == "" || actual.DeletionTimestamp != nil || actual.Immutable == nil || !*actual.Immutable || !reflect.DeepEqual(actual.Data, config.Data) || len(actual.BinaryData) != 0 ||
-		actual.Labels[dsgaSupplyVMLabel] != string(vm.UID) || len(actual.OwnerReferences) != 0 || configRaw != nil && stored.UID != string(actual.UID) {
-		return errDSGACreationIdentity
-	}
-	if _, err = current.supplyFact(ctx, "collector_config", dsgaSupplyObject{actual.Name, string(actual.UID), managedSQLDigest([]byte(actual.Data["collector.json"]))}); err != nil {
+	if err := current.ensureDSGACollectorConfig(ctx, clients, config, "collector_config"); err != nil {
 		return err
 	}
 	actualJob, wantedJob, err := current.selectDSGAQualificationJob(ctx, clients, vm.Namespace, vm.UID, job)
@@ -206,6 +194,9 @@ func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsg
 	if err != nil {
 		return err
 	}
+	if result.BaseSource != nil {
+		return errDSGACreationIdentity
+	}
 	if qualified.Identity.ComputeInstanceID != plan.ComputeInstanceID || qualified.NodeUID != string(node.UID) || qualified.RunnerPodName != vm.Status.PodName {
 		return errDSGACreationIdentity
 	}
@@ -220,13 +211,48 @@ func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsg
 		minMem, maxMem = plan.ResumeMinMem, plan.ResumeMaxMem
 	}
 	selection := runtimeselection.Selection{ProtocolVersion: 1, Namespace: vm.Namespace, Name: vm.Name, Instance: fact.Observed.Instance, Incarnation: plan.Incarnation, Generation: 1, Qualification: result.Source}
-	if plan.VM.CompactBoot == nil {
+	if s.CacheAllocation != nil {
+		// The claim and its parent must both be confirmed before publishing a
+		// selection that can start the original native admission lifecycle.
+		selection, err = current.issueDSGACacheQualification(ctx, clients, reader, vm, plan, string(node.UID), selection)
+		if err != nil {
+			return err
+		}
+	} else if s.hasAutomaticPolicy() {
 		automatic := s.clone().Automatic
 		automatic.MinimumVMMemoryBytes = dsgapi.Uint64(minMem) * (1 << 20)
 		automatic.MaximumVMMemoryBytes = dsgapi.Uint64(maxMem) * (1 << 20)
 		selection.Automatic = &automatic
 	}
 	return current.publishInitialRuntimeSelection(ctx, clients, selection, plan)
+}
+
+func (b *dsgaCreationBinding) ensureDSGACollectorConfig(ctx context.Context, clients kubernetes.Interface, config *core.ConfigMap, kind string) error {
+	cmAPI := clients.CoreV1().ConfigMaps(config.Namespace)
+	configRaw, err := b.supplyFact(ctx, kind, nil)
+	if err != nil {
+		return err
+	}
+	var stored dsgaSupplyObject
+	if configRaw != nil && json.Unmarshal(configRaw, &stored) != nil {
+		return errDSGACreationIdentity
+	}
+	actual, err := cmAPI.Get(ctx, config.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && configRaw == nil {
+		actual = &core.ConfigMap{}
+		err = clients.CoreV1().RESTClient().Post().Namespace(config.Namespace).Resource("configmaps").Body(config).MaxRetries(0).Do(ctx).Into(actual)
+	}
+	if err != nil {
+		return err
+	}
+	if actual.UID == "" || actual.DeletionTimestamp != nil || actual.Immutable == nil || !*actual.Immutable || !reflect.DeepEqual(actual.Data, config.Data) || len(actual.BinaryData) != 0 ||
+		actual.Labels[dsgaSupplyVMLabel] != config.Labels[dsgaSupplyVMLabel] || len(actual.OwnerReferences) != 0 || configRaw != nil && stored.UID != string(actual.UID) {
+		return errDSGACreationIdentity
+	}
+	if _, err = b.supplyFact(ctx, kind, dsgaSupplyObject{actual.Name, string(actual.UID), managedSQLDigest([]byte(actual.Data["collector.json"]))}); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (plan dsgaCreationPlan) matchSupplyQualification(qualified budget.PlatformQualification) error {
