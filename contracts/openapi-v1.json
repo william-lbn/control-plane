@@ -465,7 +465,27 @@
             "type": "integer"
           },
           "observed_state": {
-            "type": "string"
+            "type": "string",
+            "description": "Lifecycle state observed from the workload."
+          },
+          "sql_admission": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": false,
+            "description": "Original Compute Owner's durable protection for new SQL connections. Available for observed managed VMs. A successful end-to-end SQL connection is measured separately by the service probe.",
+            "required": ["state"],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": ["blocked", "no_recorded_closure", "unknown"],
+                "description": "blocked indicates protected admission. no_recorded_closure means the verified original journal has no pending closure. unknown means its current binding or journal could not be verified."
+              },
+              "reason": {
+                "type": "string",
+                "enum": ["idle_source_unconfirmed", "owner_protection"],
+                "description": "Public reason when the Owner protects admission."
+              }
+            }
           },
           "runtime": {
             "type": "object",
@@ -10709,6 +10729,7 @@
           "memory_scaling": {
             "type": "string",
             "enum": [
+              "fixed",
               "vm",
               "vm_and_postgres"
             ]
