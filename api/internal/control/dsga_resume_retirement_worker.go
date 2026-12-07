@@ -168,7 +168,7 @@ func (s *server) settleFailedDSGAResume(ctx context.Context, id, worker string, 
 			}
 		}
 		boundary = "freeze_runner_host_placement"
-		current, err := readDSGAFailedResumeIntent(ctx, clients, vm, binding, config, beforeRunning)
+		current, err := readDSGAFailedResumeIntent(ctx, clients, vm, binding, config, beforeRunning, in.Host.Sequence)
 		if err != nil {
 			return err
 		}
@@ -362,12 +362,15 @@ func dsgaRetirementOwnsReference(item metav1.Object, vm *vmv1.VirtualMachine) bo
 	return ref != nil && ref.APIVersion == vmv1.SchemeGroupVersion.String() && ref.Kind == "VirtualMachine" && ref.Name == vm.Name && ref.UID == vm.UID
 }
 
-func readDSGAFailedResumeIntent(ctx context.Context, clients kubernetes.Interface, vm *vmv1.VirtualMachine, binding journal.Binding, config string, beforeRunning bool) (dsgaFailedResumeIntent, error) {
+func readDSGAFailedResumeIntent(ctx context.Context, clients kubernetes.Interface, vm *vmv1.VirtualMachine, binding journal.Binding, config string, beforeRunning bool, frozenHostSequence dsgapi.Uint64) (dsgaFailedResumeIntent, error) {
 	if vm.Status.PodName == "" {
 		return dsgaFailedResumeIntent{}, errDSGACreationIdentity
 	}
 	pod, err := clients.CoreV1().Pods(binding.Namespace).Get(ctx, vm.Status.PodName, metav1.GetOptions{})
 	if err != nil {
+		if apierrors.IsNotFound(err) && beforeRunning {
+			return readDSGARetiredFailedResumeIntent(ctx, clients, vm, binding, config, frozenHostSequence)
+		}
 		return dsgaFailedResumeIntent{}, err
 	}
 	if beforeRunning && !isDSGAFailedResumeTerminalRunner(vm, pod) || !beforeRunning && !isDSGASuspensionRunner(vm, pod) {
@@ -392,6 +395,83 @@ func readDSGAFailedResumeIntent(ctx context.Context, clients kubernetes.Interfac
 		}
 	}
 	return dsgaFailedResumeIntent{}, errDSGACreationIdentity
+}
+
+// A scheduler may complete settlement and remove the terminal Runner before
+// this operation freezes its intent. Reuse the original protected VM anchor
+// and native closure sources only after observing completed Host settlement.
+func readDSGARetiredFailedResumeIntent(ctx context.Context, clients kubernetes.Interface, vm *vmv1.VirtualMachine, binding journal.Binding, config string, frozenHostSequence dsgapi.Uint64) (dsgaFailedResumeIntent, error) {
+	var none dsgaFailedResumeIntent
+	if vm.Namespace != binding.Namespace || vm.Name != binding.Name || vm.UID != binding.VMUID ||
+		vm.ResourceVersion == "" || vm.DeletionTimestamp != nil || vm.Status.Phase != vmv1.VmFailed ||
+		vm.Status.RestartCount != 0 || vm.Spec.DSGABootstrap == nil ||
+		vm.Spec.DSGABootstrap.Incarnation != binding.Incarnation {
+		return none, errDSGACreationIdentity
+	}
+	var retired hostguard.Retirement
+	if json.Unmarshal([]byte(vm.Annotations[hostguard.VMRetirementAnnotation]), &retired) != nil || retired.ProtocolVersion != 1 {
+		return none, errDSGACreationIdentity
+	}
+	p := retired.Placement
+	if !p.Managed || p.Namespace != binding.Namespace || p.VMName != binding.Name || p.VMUID != string(binding.VMUID) ||
+		p.Incarnation != binding.Incarnation || p.PodName != vm.Status.PodName ||
+		(vm.Status.Node != "" && vm.Status.Node != retired.Binding.NodeName) {
+		return none, errDSGACreationIdentity
+	}
+	birth, unopened, err := vmguard.ReadUnpublishedBoot(ctx, clients.CoreV1(), binding, retired.RunnerBirth)
+	if err != nil {
+		return none, err
+	}
+	if birth.Identity.RunnerPodUID != p.PodUID || birth.Identity.NodeUID != string(retired.Binding.NodeUID) {
+		return none, errDSGACreationIdentity
+	}
+	exit, err := clients.CoreV1().ConfigMaps(binding.Namespace).Get(ctx, retired.RunnerExit.Name, metav1.GetOptions{})
+	if err != nil {
+		return none, err
+	}
+	if !dsgaRetirementOwns(exit, vm, retired.RunnerExit.UID) ||
+		vmguard.SourceDigest([]byte(exit.Data[vmguard.ClaimKey])) != retired.RunnerExitSHA {
+		return none, errDSGACreationIdentity
+	}
+	switch retired.RunnerExit.Name {
+	case vmguard.ExitClaimName(binding, birth):
+		if _, err := vmguard.InspectProcessExit(exit, binding, birth, unopened.Birth); err != nil {
+			return none, err
+		}
+	case vmguard.StoppedPodClaimName(binding, birth):
+		stop, err := vmguard.InspectStoppedPodSource(exit, binding, birth, unopened.Birth)
+		if err != nil || stop.PodName != p.PodName || stop.NodeName != retired.Binding.NodeName || stop.TerminalSHA256 != retired.TerminalSHA256 {
+			return none, errDSGACreationIdentity
+		}
+	default:
+		return none, errDSGACreationIdentity
+	}
+	host := dsgaSuspendedHost{Binding: retired.Binding, Origin: retired.Origin,
+		Sequence: max(retired.BeforeSequence, frozenHostSequence)}
+	if err := verifyDSGAFailedResumeHostLease(ctx, clients, host); err != nil {
+		return none, err
+	}
+	node, err := clients.CoreV1().Nodes().Get(ctx, host.Binding.NodeName, metav1.GetOptions{})
+	if err != nil {
+		return none, err
+	}
+	if err := hostguard.InspectRetirementCompletion(node, retired); err != nil {
+		return none, err
+	}
+	// Persist the sequence that settlement had to exceed. Persisting the
+	// already-advanced live sequence would cause final readback to wait for a
+	// second settlement that the original Host does not need.
+	if err := verifyDSGASuspensionHostSettlement(host, node, p.VMUID, p.PodUID); err != nil {
+		return none, err
+	}
+	if _, err := clients.CoreV1().Pods(binding.Namespace).Get(ctx, p.PodName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		if err != nil {
+			return none, err
+		}
+		return none, errDSGACreationIdentity
+	}
+	return dsgaFailedResumeIntent{VMUID: p.VMUID, ConfigUID: config, RunnerUID: types.UID(p.PodUID),
+		RunnerName: p.PodName, Host: host}, nil
 }
 
 func verifyDSGAFailedResumeHostLease(ctx context.Context, clients kubernetes.Interface, host dsgaSuspendedHost) error {
