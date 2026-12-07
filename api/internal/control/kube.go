@@ -266,6 +266,13 @@ func readVMResources(item, result map[string]any) {
 }
 
 func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]any {
+	result, _ := k.runtimeResource(ctx, kind, name)
+	return result
+}
+
+// Keep the original Kubernetes observation available to the endpoint reader.
+// The raw workload is never serialized into the tenant response.
+func (k *kubeClient) runtimeResource(ctx context.Context, kind, name string) (map[string]any, map[string]any) {
 	result := map[string]any{"observed_state": "unknown", "observed_at": time.Now().UTC().Format(time.RFC3339Nano)}
 	apiKind := kind
 	if kind == "neonvm" {
@@ -273,7 +280,7 @@ func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]
 	}
 	if apiKind != "vm" && apiKind != "deployment" {
 		result["error"] = "unsupported_workload"
-		return result
+		return result, nil
 	}
 	item, err := k.request(ctx, "GET", k.path(apiKind, name), nil)
 	if err != nil {
@@ -286,7 +293,7 @@ func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]
 		} else {
 			result["error"] = "kubernetes_unavailable"
 		}
-		return result
+		return result, nil
 	}
 	if kind == "deployment" {
 		replicas := int(number(nested(item, "spec", "replicas")))
@@ -299,7 +306,7 @@ func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]
 		} else {
 			result["observed_state"] = "starting"
 		}
-		return result
+		return result, item
 	}
 	phase := stringVal(nested(item, "status", "phase"))
 	result["phase"] = phase
@@ -313,5 +320,5 @@ func (k *kubeClient) runtime(ctx context.Context, kind, name string) map[string]
 	readVMResources(item, result)
 	result["pod_name"] = nested(item, "status", "podName")
 	result["node_name"] = nested(item, "status", "nodeName")
-	return result
+	return result, item
 }

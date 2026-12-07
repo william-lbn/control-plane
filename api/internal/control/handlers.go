@@ -593,11 +593,7 @@ func (s *server) branchServices(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]any{"branch_id": branch["id"], "items": items})
 }
 func (s *server) decorateEndpoint(ctx context.Context, item record) record {
-	runtime := s.kube.runtime(ctx, stringVal(item["workload_kind"]), stringVal(item["workload_name"]))
-	item["mode"] = item["workload_kind"]
-	item["runtime"] = runtime
-	item["observed_state"] = runtime["observed_state"]
-	item["desired_state"] = item["state"]
+	s.decorateEndpoints(ctx, []record{item})
 	return item
 }
 func (s *server) endpoints(w http.ResponseWriter, r *http.Request) {
@@ -616,8 +612,8 @@ func (s *server) endpoints(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items[i]["connection_defaults"] = defaults
-		items[i] = s.decorateEndpoint(r.Context(), items[i])
 	}
+	s.decorateEndpoints(r.Context(), items)
 	jsonResponse(w, 200, page(items))
 }
 func (s *server) endpoint(w http.ResponseWriter, r *http.Request) {

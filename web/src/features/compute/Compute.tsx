@@ -234,10 +234,25 @@ export function Compute({
         <>
           <div className="stats-grid">
             <div className="stat-card">
-              <small>观测状态</small>
+              <small>工作负载状态</small>
               <strong>{stateLabel(endpoint.observed_state)}</strong>
               <span>{endpoint.runtime.phase || endpoint.workload_kind}</span>
             </div>
+            {endpoint.sql_admission && (
+              <div className="stat-card">
+                <small>新 SQL 连接准入</small>
+                <strong>
+                  {endpoint.sql_admission.state === 'blocked'
+                    ? '已受限'
+                    : endpoint.sql_admission.state === 'no_recorded_closure'
+                      ? '无关闭记录'
+                      : '尚未确认'}
+                </strong>
+                {endpoint.sql_admission.reason === 'idle_source_unconfirmed' && (
+                  <span>Owner 未能确认资源状态</span>
+                )}
+              </div>
+            )}
             <div className="stat-card">
               <small>VM 报告的 CPU</small>
               <strong>

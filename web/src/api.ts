@@ -66,6 +66,7 @@ export type Runtime = {
   error?: string;
 };
 export type Endpoint = {
+  sql_admission?: { state: 'blocked' | 'no_recorded_closure' | 'unknown'; reason?: string };
   connection_defaults?: {
     mode: 'platform' | 'managed';
     role: string;
