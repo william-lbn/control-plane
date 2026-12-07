@@ -210,7 +210,7 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		known = r.Method == http.MethodGet
 	case dsgaPrewarmPath:
 		execution, known = r.Method == http.MethodPost, r.Method == http.MethodGet || r.Method == http.MethodPost
-	case dsgaPrewarmStatusPath, dsgaPrewarmCancelPath:
+	case dsgaPrewarmStatusPath, dsgaPrewarmCancelPath, dsgaPrewarmProviderPlanPath:
 		known = r.Method == http.MethodPost
 	case "/dsg/v1/resize", "/dsg/v1/issuer/fence", "/dsg/v1/resource/fence", "/dsg/v1/resource/apply", "/dsg/v1/resource/replay-original", "/dsg/v1/resource/normal-apply", "/dsg/v1/resource/normal-replay-original", "/dsg/v1/resource/normal-recover", "/dsg/v1/resource/array-authorize", "/dsg/v1/resource/array-replay-original":
 		execution, known = true, r.Method == http.MethodPost

@@ -28,10 +28,13 @@ func TestDSGAPrewarmGatewayBindsExactOwnerCheckpoint(t *testing.T) {
 	}
 	body := encode(intent)
 	if !validDSGAPrewarmProxy(http.MethodGet, dsgaPrewarmPath, nil, cl, state, "") ||
-		!validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmPath, body, cl, state, string(encode(checkpoint))) {
+		!validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmPath, body, cl, state, string(encode(checkpoint))) ||
+		!validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmProviderPlanPath, body, cl, state, string(encode(checkpoint))) {
 		t.Fatal("original process discovery or durable dispatch was rejected")
 	}
 	if validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmPath, body, cl, state, "") ||
+		validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmProviderPlanPath, body, cl, state, "") ||
+		validDSGAPrewarmProxy(http.MethodGet, dsgaPrewarmProviderPlanPath, nil, cl, state, string(encode(checkpoint))) ||
 		validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmCancelPath, body, cl, state, string(encode(checkpoint))) ||
 		validDSGAPrewarmProxy(http.MethodDelete, dsgaPrewarmPath, body, cl, state, string(encode(checkpoint))) {
 		t.Fatal("missing intent, unrecorded cancellation or wrong verb admitted")
@@ -45,6 +48,7 @@ func TestDSGAPrewarmGatewayBindsExactOwnerCheckpoint(t *testing.T) {
 	state.ServiceClosure = &journal.ServiceClosure{}
 	if !validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmStatusPath, body, cl, state, string(encode(checkpoint))) ||
 		!validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmCancelPath, body, cl, state, string(encode(checkpoint))) ||
+		validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmProviderPlanPath, body, cl, state, string(encode(checkpoint))) ||
 		validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmPath, body, cl, state, string(encode(checkpoint))) {
 		t.Fatal("owner takeover did not preserve only observation and stop authority")
 	}

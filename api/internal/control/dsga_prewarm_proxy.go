@@ -9,10 +9,11 @@ import (
 )
 
 const (
-	dsgaPrewarmPath            = "/dsg/v1/cache/prewarm"
-	dsgaPrewarmStatusPath      = dsgaPrewarmPath + "/status"
-	dsgaPrewarmCancelPath      = dsgaPrewarmPath + "/cancel"
-	dsgaPrewarmOwnerAnnotation = "internal.autoscaling.neon.tech/dsga-prewarm-v1"
+	dsgaPrewarmPath             = "/dsg/v1/cache/prewarm"
+	dsgaPrewarmStatusPath       = dsgaPrewarmPath + "/status"
+	dsgaPrewarmCancelPath       = dsgaPrewarmPath + "/cancel"
+	dsgaPrewarmProviderPlanPath = dsgaPrewarmPath + "/provider-plan"
+	dsgaPrewarmOwnerAnnotation  = "internal.autoscaling.neon.tech/dsga-prewarm-v1"
 )
 
 type dsgaPrewarmIntent struct {
@@ -29,7 +30,8 @@ type dsgaPrewarmCheckpoint struct {
 }
 
 func isDSGAPrewarmPath(path string) bool {
-	return path == dsgaPrewarmPath || path == dsgaPrewarmStatusPath || path == dsgaPrewarmCancelPath
+	return path == dsgaPrewarmPath || path == dsgaPrewarmStatusPath || path == dsgaPrewarmCancelPath ||
+		path == dsgaPrewarmProviderPlanPath
 }
 
 func decodeDSGAPrewarmIntent(raw []byte, intent *dsgaPrewarmIntent) bool {
@@ -65,7 +67,7 @@ func validDSGAPrewarmProxy(method, path string, raw []byte, claims dsgaProxyClai
 		return false
 	}
 	switch path {
-	case dsgaPrewarmPath:
+	case dsgaPrewarmPath, dsgaPrewarmProviderPlanPath:
 		return record.Phase == "dispatch_pending" && intent.Key.IssuerEpoch == claims.IssuerEpoch &&
 			state.Active == nil && state.ServiceClosure == nil && !state.MigrationBlocksResources() &&
 			(state.InitialHeld != nil || state.BudgetHeld != nil || state.CapacityHeld != nil)
