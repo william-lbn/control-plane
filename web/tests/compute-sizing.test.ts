@@ -19,6 +19,40 @@ const envelope = {
   max_memory_mib: 8192,
 };
 
+test('fixed memory uses the qualified catalog shape at creation', () => {
+  for (const [cpu, memory] of [
+    [500, 1024],
+    [4000, 8192],
+  ]) {
+    const bounds = {
+      min_cpu_milli: cpu,
+      max_cpu_milli: cpu,
+      min_memory_mib: memory,
+      max_memory_mib: memory,
+    };
+    const runtime = {
+      postgres_version: 17,
+      region_id: 'site',
+      flavor_id: 'qualified',
+      create_enabled: true,
+      memory_scaling: 'fixed' as const,
+      memory_slot_mib: 1024,
+      bounds,
+    };
+    assert.ok(canCreateRuntime(runtime));
+    assert.deepEqual(defaultBirthBounds(runtime), bounds);
+    assert.ok(validBirthSizing(bounds, runtime));
+    assert.deepEqual(memoryChoicesForMode(birthChoices(runtime).ranges, false, bounds), []);
+    assert.equal(canCreateRuntime({ ...runtime, create_enabled: false }), false);
+    assert.equal(
+      canCreateRuntime({ ...runtime, bounds: { ...bounds, max_memory_mib: memory * 2 } }),
+      false,
+    );
+    assert.equal(canCreateRuntime({ ...runtime, memory_birth_ranges: [] }), false);
+    assert.equal(validBirthSizing({ ...bounds, max_memory_mib: memory * 2 }, runtime), false);
+  }
+});
+
 test('a fixed size preserves its independent CPU and RAM units within the admitted range', () => {
   for (const [cpu, memory] of [
     [500, 1024],

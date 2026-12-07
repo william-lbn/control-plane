@@ -94,6 +94,14 @@ export function matchesBirthRange(value: Bounds, choices: MemoryBirthRange[]) {
 }
 
 export function canCreateRuntime(runtime: PostgresRuntime) {
+  if (runtime.memory_scaling === 'fixed') {
+    const bounds = runtime.bounds;
+    return (
+      runtime.create_enabled &&
+      bounds.min_memory_mib === bounds.max_memory_mib &&
+      validBirthSizing(bounds, runtime)
+    );
+  }
   return (
     runtime.create_enabled &&
     (runtime.memory_scaling !== 'vm_and_postgres' || birthChoices(runtime).ranges.length > 0)

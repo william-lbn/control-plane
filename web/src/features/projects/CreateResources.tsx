@@ -232,7 +232,7 @@ export function CreateResource({
   }, [kind]);
   const resourceLimits = selectedRuntime?.bounds;
   const managedRuntime =
-    selectedRuntime?.memory_scaling === 'vm_and_postgres' ? selectedRuntime : undefined;
+    selectedRuntime && selectedRuntime.memory_scaling !== 'vm' ? selectedRuntime : undefined;
   const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
 
   const branchCompute = branchComputeFields(branchComputeMode, includeWriter, password, bounds);
@@ -487,6 +487,7 @@ export function CreateResource({
                   >
                     {computeChoiceLabel(value)}
                     {value.memory_scaling === 'vm_and_postgres' ? ' · PG 内存自动伸缩' : ''}
+                    {value.memory_scaling === 'fixed' ? ' · 固定内存' : ''}
                   </option>
                 ))}
               </select>

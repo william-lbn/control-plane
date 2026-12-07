@@ -104,7 +104,7 @@ export type PostgresRuntime = {
   postgres_version: number;
   region_id: string;
   create_enabled: boolean;
-  memory_scaling: 'vm' | 'vm_and_postgres';
+  memory_scaling: 'vm' | 'vm_and_postgres' | 'fixed';
   bounds: {
     min_cpu_milli: number;
     max_cpu_milli: number;
