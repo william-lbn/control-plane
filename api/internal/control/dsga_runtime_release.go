@@ -146,6 +146,9 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
 			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
 			MemoryBirthRanges: birthRanges[i]}
+		if p.Creation.VM.CompactBoot != nil {
+			option.MemoryScaling = "fixed"
+		}
 		if option.MemoryBirthRanges != nil && len(*option.MemoryBirthRanges) == 0 {
 			option.CreateEnabled = false
 		}

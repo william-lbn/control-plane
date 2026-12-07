@@ -91,6 +91,9 @@ func (e *dsgaEndpointRuntime) validateBounds(p boundsPayload) error {
 		p.MinCPU != e.Payload.MinCPU || p.MaxCPU != e.Payload.MaxCPU || p.MinMem < e.Payload.MinMem || p.MaxMem > e.Payload.MaxMem || p.MinMem > p.MaxMem {
 		return errDSGAProjectBounds
 	}
+	if e.Plan.VM.CompactBoot != nil {
+		return nil
+	}
 	automatic := s.clone().Automatic
 	automatic.MinimumVMMemoryBytes = dsgapi.Uint64(p.MinMem) << 20
 	automatic.MaximumVMMemoryBytes = dsgapi.Uint64(p.MaxMem) << 20
@@ -387,6 +390,9 @@ func (s *server) validateDSGAEndpointBounds(ctx context.Context, project, endpoi
 	if e == nil {
 		return false, nil
 	}
+	if e.Plan.VM.CompactBoot != nil {
+		return true, errDSGAProjectBounds
+	}
 	return true, e.validateBounds(boundsPayload{project, endpoint, kubeName(endpoint), b.MinCPU, b.MaxCPU, b.MinMem, b.MaxMem})
 }
 func (s *server) endpointMemoryPolicy(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +406,7 @@ func (s *server) endpointMemoryPolicy(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 503, "runtime_unavailable", "Original runtime identity unavailable")
 		return
 	}
-	if e == nil || e.Plan.VM.supply() == nil {
+	if e == nil || e.Plan.VM.supply() == nil || e.Plan.VM.CompactBoot != nil {
 		fail(w, r, 422, "capability_disabled", "PostgreSQL memory policy is not configured for this endpoint")
 		return
 	}

@@ -3,6 +3,7 @@ package control
 import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -43,7 +44,14 @@ func (p *dsgaSupplyProfile) validate() error {
 		!dsgaPinnedImage.MatchString(p.QualifierImage) || !dsgaPlanNamespace.MatchString(p.QualifierServiceAccount) || len(p.QualifierServiceAccount) > 63 ||
 		(p.AdapterServiceAccount != "" && p.AdapterServiceAccount != "neon-control-adapter") ||
 		dsgapi.ValidateID(p.NodeReadClusterRole, "node read role") != nil || !filepath.IsAbs(p.ResourceReadHostDirectory) || filepath.Clean(p.ResourceReadHostDirectory) != p.ResourceReadHostDirectory ||
-		p.ResourceReadHostDirectory == "/" || len(validation.IsDNS1123Subdomain(p.ResourceReadSocketName)) != 0 || len(p.HostLeases) < 1 || len(p.HostLeases) > 128 || len(p.Targets) < 1 || len(p.Targets) > 32 || p.Automatic.Validate() != nil {
+		p.ResourceReadHostDirectory == "/" || len(validation.IsDNS1123Subdomain(p.ResourceReadSocketName)) != 0 || len(p.HostLeases) < 1 || len(p.HostLeases) > 128 || len(p.Targets) < 1 || len(p.Targets) > 32 {
+		return errDSGACreationPlan
+	}
+	if p.hasAutomaticPolicy() {
+		if p.Automatic.Validate() != nil {
+			return errDSGACreationPlan
+		}
+	} else if p.ProtocolVersion != 1 || p.QualifiedBirthVersion != 1 || len(p.Targets) != 1 {
 		return errDSGACreationPlan
 	}
 	seen := map[dsgaSupplyLease]bool{}
@@ -67,6 +75,10 @@ func (p *dsgaSupplyProfile) validate() error {
 	}
 	return nil
 }
+func (p *dsgaSupplyProfile) hasAutomaticPolicy() bool {
+	return !reflect.DeepEqual(p.Automatic, policy.Config{})
+}
+
 func (p *dsgaSupplyProfile) clone() *dsgaSupplyProfile {
 	if p == nil {
 		return nil
@@ -99,6 +111,9 @@ func (p dsgaCreationPlan) validateSupply(input createPayload) error {
 	low, high := dsgapi.Uint64(input.MinMem)*(1<<20), dsgapi.Uint64(input.MaxMem)*(1<<20)
 	if s.Targets[0].VMMemoryBytes != low || s.Targets[len(s.Targets)-1].VMMemoryBytes != high {
 		return errDSGAProjectBounds
+	}
+	if p.VM.CompactBoot != nil {
+		return p.checkBirthTarget()
 	}
 	if s.QualifiedBirthVersion == 1 {
 		// With one qualified VM size, the validated target set supplies

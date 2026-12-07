@@ -122,14 +122,14 @@ func testDSGASuspensionIntentPinsBootAndHostAcrossWorkerRetry(t *testing.T, init
 		Annotations: map[string]string{hostguard.LedgerAnnotation: string(wire), hostguard.OriginAnnotation: "1:" + host.Origin},
 		Finalizers:  []string{hostguard.ProtectionFinalizer}}}
 	cm := &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{UID: "selection-original"}}
-	proposed, err := newDSGASuspensionIntent(id, vm, cm, selected, pod, node, binding)
+	proposed, err := newDSGASuspensionIntent(id, vm, cm, selected, pod, node, binding, false)
 	if err != nil || proposed.Selection.Next.Generation != selected.Generation+1 || proposed.Selection.Next.Automatic != nil ||
 		proposed.Selection.Next.SuspensionOperation != id || proposed.Selection.PreviousSHA256 != selected.Digest() {
 		t.Fatalf("original selection was not frozen: %v", err)
 	}
 	foreign := pod.DeepCopy()
 	foreign.UID = "replacement-runner"
-	if _, err := newDSGASuspensionIntent(id, vm, cm, selected, foreign, node, binding); err == nil {
+	if _, err := newDSGASuspensionIntent(id, vm, cm, selected, foreign, node, binding, false); err == nil {
 		t.Fatal("Runner without the original Host charge was accepted")
 	}
 	first, err := b.server.dsgaSuspensionIntent(ctx, id, b.workerID, p, binding, &proposed)

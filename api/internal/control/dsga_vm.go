@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	"strconv"
 	"time"
@@ -73,6 +74,7 @@ func (p *dsgaRunnerPodResources) requirements() core.ResourceRequirements {
 // 不从租户请求或恢复时env选择。v3冻结节点放置，v4冻结通用Guest启动，v5
 // 在原有启动合同上增加不可变Runner Pod硬资源预算；v6冻结CPU运行合同，旧版本保持原始投影。
 type dsgaVMProfile struct {
+	CompactBoot *bootprotocol.CompactBoot `json:"compact_boot,omitempty"`
 	// v6显式选择原Runner/Node固定CPU承诺；旧计划保持零值和原始JSON投影。
 	RuntimeContractVersion uint32 `json:"runtime_contract_version,omitempty"`
 	ProtocolVersion        uint32 `json:"protocol_version"`
@@ -103,6 +105,12 @@ func (v dsgaVMProfile) validate() error {
 	}
 	if (v.ProtocolVersion == 6 && v.RuntimeContractVersion != 1) ||
 		(v.ProtocolVersion != 6 && v.RuntimeContractVersion != 0) {
+		return errDSGACreationPlan
+	}
+	if supply := v.supply(); supply != nil && supply.hasAutomaticPolicy() != (v.CompactBoot == nil) {
+		return errDSGACreationPlan
+	}
+	if v.validateCompactProfile() != nil {
 		return errDSGACreationPlan
 	}
 	issuers := []string{v.SchedulerName, v.ServiceAccount}
@@ -207,6 +215,10 @@ func (v dsgaVMProfile) validateResourceBudget(b dsgaBootstrapBudget) error {
 }
 
 func (v dsgaVMProfile) clone() dsgaVMProfile {
+	if v.CompactBoot != nil {
+		compact := *v.CompactBoot
+		v.CompactBoot = &compact
+	}
 	if v.ResourceLimits != nil {
 		copy := *v.ResourceLimits
 		copy.HugePools = append([]resourceguard.HugePool(nil), copy.HugePools...)

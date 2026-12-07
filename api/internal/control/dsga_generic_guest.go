@@ -16,6 +16,7 @@ type dsgaGenericGuestProfile struct {
 	ProtocolVersion uint32             `json:"protocol_version"`
 	PolicyTemplates json.RawMessage    `json:"policy_templates"`
 	Supply          *dsgaSupplyProfile `json:"supply,omitempty"`
+	PostgresBirth   *dsgaPostgresBirth `json:"postgres_birth,omitempty"`
 }
 
 var errDSGARuntime4QualificationUnavailable = errors.New("Runtime4 requires original HugeTLB qualification")
@@ -54,6 +55,9 @@ func (p *dsgaGenericGuestProfile) templates() ([]dsgaGuestPolicyTemplate, uint32
 			return nil, 0, errDSGACreationPlan
 		}
 	default:
+		return nil, 0, errDSGACreationPlan
+	}
+	if p.PostgresBirth != nil && (envelope.ProtocolVersion != 1 || p.Supply == nil || !p.PostgresBirth.valid()) {
 		return nil, 0, errDSGACreationPlan
 	}
 	expected := map[string]bool{"dsga-physical-kernel.json": true, "dsga-kernel-bootstrap.json": true, "dsga-prebootstrap-system.json": true, "dsga-normal-split.json": true, "dsga-native-birth.json": true}
@@ -125,6 +129,7 @@ func (p *dsgaGenericGuestProfile) clone() *dsgaGenericGuestProfile {
 	out := *p
 	out.PolicyTemplates = bytes.Clone(p.PolicyTemplates)
 	out.Supply = p.Supply.clone()
+	out.PostgresBirth = p.PostgresBirth.clone()
 	return &out
 }
 func (v dsgaVMProfile) generic() bool {

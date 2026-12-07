@@ -69,6 +69,14 @@ func newDSGAResumePlan(p createPayload, previous dsgaCreationPlan, policy dsgaCr
 	if previous.SlotWALKeepMiB != 0 {
 		next.SlotWALKeepMiB = previous.SlotWALKeepMiB
 	}
+	// Preserve the accepted PG startup limits on the original timeline.
+	if original := previous.VM.GenericGuest; original != nil {
+		initial := original.PostgresBirth
+		if initial == nil && !next.VM.GenericGuest.PostgresBirth.covers(initial) {
+			return dsgaCreationPlan{}, errDSGACreationPlan
+		}
+		next.VM.GenericGuest.PostgresBirth = initial.clone()
+	}
 	next.FlavorID = previous.FlavorID
 	next.Credentials = previous.Credentials
 	next.ComputeInstanceID = previous.ComputeInstanceID

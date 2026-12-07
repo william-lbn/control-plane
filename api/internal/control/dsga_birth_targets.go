@@ -14,7 +14,17 @@ import (
 func (p dsgaCreationPlan) checkBirthTarget() error {
 	s := p.VM.supply()
 	limits := p.VM.ResourceLimits
-	if s == nil || limits == nil || len(s.Targets) == 0 || len(s.Automatic.Targets) == 0 {
+	if s == nil || limits == nil || len(s.Targets) == 0 {
+		return errDSGACreationPlan
+	}
+	if fixed := p.VM.CompactBoot; fixed != nil {
+		if len(s.Targets) != 1 || s.hasAutomaticPolicy() || s.Targets[0].VMMemoryBytes != fixed.MemoryBytes ||
+			s.Targets[0].NormalMemoryMaxBytes != limits.MemoryMaxBytes {
+			return errDSGACreationPlan
+		}
+		return nil
+	}
+	if len(s.Automatic.Targets) == 0 {
 		return errDSGACreationPlan
 	}
 	first, automatic := s.Targets[0], s.Automatic.Targets[0]
@@ -34,6 +44,9 @@ func (p *dsgaCreationPlan) selectBirthTargets(input createPayload) error {
 	if s.validate() != nil || p.VM.validateResourceBudget(p.Budget) != nil ||
 		p.VM.GenericGuest.validateNative(p.PostgresVersion, p.Budget) != nil {
 		return errDSGACreationPlan
+	}
+	if p.VM.CompactBoot != nil {
+		return p.validateSupply(input)
 	}
 	// Startup pool capacity can exceed the low target in older HugeTLB
 	// releases. Use the explicitly declared complete pool for the chosen VM.

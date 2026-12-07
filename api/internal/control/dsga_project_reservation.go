@@ -89,7 +89,8 @@ func validateDSGAProjectPolicy(namespace string, policy dsgaProjectPolicy) (dsga
 	if policy.Creation.RetainedCatalog && !policy.Creation.VM.generic() {
 		return policy, errDSGACreationPlan
 	}
-	if policy.Creation.VM.validatePodResourcesForBounds(policy.Bounds.MaxCPU, policy.Bounds.MaxMem) != nil {
+	if policy.Creation.VM.validatePodResourcesForBounds(policy.Bounds.MaxCPU, policy.Bounds.MaxMem) != nil ||
+		policy.Creation.VM.validateCompactGeometry(policy.Creation.FlavorID, policy.Bounds.MinCPU, policy.Bounds.MaxCPU, policy.Bounds.MinMem, policy.Bounds.MaxMem) != nil {
 		return policy, errDSGACreationPlan
 	}
 	// 先验证平台默认规格本身，区分服务配置错误与客户端非法规格。只有

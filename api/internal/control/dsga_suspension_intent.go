@@ -53,9 +53,9 @@ func (in dsgaSuspensionIntent) validate(id string, binding journal.Binding) erro
 }
 
 func newDSGASuspensionIntent(id string, vm *vmv1.VirtualMachine, cm *core.ConfigMap, current runtimeselection.Selection,
-	pod *core.Pod, node *core.Node, binding journal.Binding) (dsgaSuspensionIntent, error) {
+	pod *core.Pod, node *core.Node, binding journal.Binding, fixedCapacity bool) (dsgaSuspensionIntent, error) {
 	var empty dsgaSuspensionIntent
-	if current.Automatic == nil || current.SuspensionOperation != "" || current.Generation == ^dsgapi.Uint64(0) || cm == nil ||
+	if (current.Automatic == nil) != fixedCapacity || current.SuspensionOperation != "" || current.Generation == ^dsgapi.Uint64(0) || cm == nil ||
 		!isDSGASuspensionRunner(vm, pod) {
 		return empty, errDSGACreationIdentity
 	}
@@ -172,7 +172,7 @@ func (s *server) selectDSGASuspension(ctx context.Context, id, worker string, p 
 		if err != nil {
 			return empty, err
 		}
-		proposed, err := newDSGASuspensionIntent(id, vm, cm, current, pod, node, binding)
+		proposed, err := newDSGASuspensionIntent(id, vm, cm, current, pod, node, binding, e.Plan.VM.CompactBoot != nil)
 		if err != nil {
 			return empty, err
 		}

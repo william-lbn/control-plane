@@ -75,6 +75,11 @@ func renderDSGAComputeBootstrap(p createPayload, plan dsgaCreationPlan, vmUID st
 		{dsgaApplicationRole, credentials.ApplicationVerifier, flags(true, "100")},
 		{"control_probe", credentials.ProbeVerifier, flags(false, "4")},
 	}
+	var birth *dsgaPostgresBirth
+	if guest := plan.VM.GenericGuest; guest != nil {
+		birth = guest.PostgresBirth
+	}
+	maxConnections, _ := birth.ceilings()
 	settings := []dsgaRenderOption{
 		option("fsync", "on", "bool"),
 		option("wal_level", "logical", "enum"),
@@ -83,7 +88,7 @@ func renderDSGAComputeBootstrap(p createPayload, plan dsgaCreationPlan, vmUID st
 		option("listen_addresses", "0.0.0.0", "string"),
 		option("password_encryption", "scram-sha-256", "enum"),
 		option("restart_after_crash", "off", "bool"),
-		option("max_connections", "100", "integer"),
+		option("max_connections", strconv.FormatUint(uint64(maxConnections), 10), "integer"),
 		option("superuser_reserved_connections", "5", "integer"),
 		option("max_wal_senders", "10", "integer"),
 		option("max_replication_slots", "10", "integer"),
@@ -92,6 +97,9 @@ func renderDSGAComputeBootstrap(p createPayload, plan dsgaCreationPlan, vmUID st
 		// 未登记预算/排空接口的后台扩展不能沿用旧模板自动预载；LFC同样不
 		// 从旧规格推测占用。完整预算worker到位后才允许按受支持profile启用。
 		option("neon.max_file_cache_size", "0", "string"),
+	}
+	if birth != nil {
+		settings = append(settings, option("max_worker_processes", strconv.FormatUint(uint64(birth.MaxWorkerProcesses), 10), "integer"))
 	}
 	if plan.LogicalBufferDemand {
 		settings = append(settings, option("neon.logical_buffer_demand_enabled", "on", "bool"))

@@ -320,6 +320,20 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 	if err != nil {
 		return empty, err
 	}
+	if guest := policy.Creation.VM.GenericGuest; guest != nil && guest.PostgresBirth != nil {
+		var raw []byte
+		// The resolved immutable operation owns the upstream recovery ceilings.
+		err = tx.QueryRow(ctx, `SELECT COALESCE(o.payload#>'{dsga_creation,vm,generic_guest,postgres_birth}','null'::jsonb)
+ FROM operations o WHERE o.id=$1 AND o.project_id=$2 AND o.state='succeeded'
+ AND o.payload->>'endpoint_id'=$3 AND jsonb_typeof(o.payload->'dsga_creation')='object'`,
+			source.Operation, project, source.Endpoint).Scan(&raw)
+		if err != nil {
+			return empty, err
+		}
+		if !guest.PostgresBirth.coversFrozen(raw) {
+			return empty, errDSGAProjectBounds
+		}
+	}
 	if source.Fork != (dsgaRetainedFork{}) {
 		original, err := readDSGAProjectStoragePlan(ctx, tx, project, tenant)
 		if err != nil || original == nil || original.Storage != policy.Creation.Storage {
