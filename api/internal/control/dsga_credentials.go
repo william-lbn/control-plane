@@ -57,7 +57,8 @@ type dsgaCredentialConfig struct {
 		} `json:"dynamic_shared_buffers"`
 	} `json:"spec"`
 	Ctl struct {
-		JWKS struct {
+		PrivatePrewarm *dsgaPrivatePrewarmTarget `json:"private_prewarm,omitempty"`
+		JWKS           struct {
 			Keys []struct {
 				Kty string   `json:"kty"`
 				Crv string   `json:"crv"`

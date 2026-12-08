@@ -205,11 +205,14 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	deny := func(code int) { http.Error(w, "DSGA management request rejected", code) }
 	execution, known := false, true
+	scopedPrewarm := r.URL.Path == dsgaPrewarmScopedStartPath
 	switch r.URL.Path {
 	case "/dsg/v1/capabilities", "/dsg/v1/memory", "/dsg/v1/cache/observation", "/dsg/v1/cache/logical-demand", "/dsg/v1/initialization", "/dsg/v1/budget/shared", "/dsg/v1/work/state", "/dsg/v1/connections/state", "/dsg/v1/work/prepared", "/dsg/v1/work/dsm", "/dsg/v1/resource/identity", "/dsg/v1/resource/process", "/dsg/v1/resource/state", "/dsg/v1/resource/migration-idle":
 		known = r.Method == http.MethodGet
 	case dsgaPrewarmPath:
 		execution, known = r.Method == http.MethodPost, r.Method == http.MethodGet || r.Method == http.MethodPost
+	case dsgaPrewarmScopedStartPath:
+		execution, known = true, r.Method == http.MethodPost
 	case dsgaPrewarmStatusPath, dsgaPrewarmCancelPath, dsgaPrewarmProviderPlanPath:
 		known = r.Method == http.MethodPost
 	case "/dsg/v1/resize", "/dsg/v1/issuer/fence", "/dsg/v1/resource/fence", "/dsg/v1/resource/apply", "/dsg/v1/resource/replay-original", "/dsg/v1/resource/normal-apply", "/dsg/v1/resource/normal-replay-original", "/dsg/v1/resource/normal-recover", "/dsg/v1/resource/array-authorize", "/dsg/v1/resource/array-replay-original":
@@ -250,7 +253,11 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16*1024))
+	limit := int64(16 * 1024)
+	if scopedPrewarm {
+		limit = dsgaPrewarmScopedStartLimit
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		deny(http.StatusRequestEntityTooLarge)
 		return
@@ -333,8 +340,34 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusForbidden)
 		return
 	}
+	upstream := "http://" + net.JoinHostPort(service.Spec.ClusterIP, "3080")
+	client := proxy.observer
+	if execution {
+		client = proxy.execution
+	}
+	if scopedPrewarm {
+		if config.Ctl.PrivatePrewarm == nil {
+			deny(http.StatusServiceUnavailable)
+			return
+		}
+		name := workload + dsgaPrivatePrewarmServiceSuffix
+		internal, err := proxy.broker.core.Services(vm.Namespace).Get(preflight, name, metav1.GetOptions{})
+		if err != nil {
+			deny(http.StatusServiceUnavailable)
+			return
+		}
+		upstream, client, err = newDSGAPrivatePrewarmClient(
+			config.Ctl.PrivatePrewarm, internal, vm.Namespace, workload,
+			secret.Labels["neon-control/project-id"], endpoint,
+		)
+		if err != nil {
+			deny(http.StatusServiceUnavailable)
+			return
+		}
+		defer client.CloseIdleConnections()
+	}
 	stop()
-	request, err := http.NewRequestWithContext(ctx, r.Method, "http://"+net.JoinHostPort(service.Spec.ClusterIP, "3080")+r.URL.Path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, r.Method, upstream+r.URL.Path, bytes.NewReader(body))
 	if err != nil {
 		deny(http.StatusServiceUnavailable)
 		return
@@ -346,10 +379,6 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request.Header.Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
-	}
-	client := proxy.observer
-	if execution {
-		client = proxy.execution
 	}
 	response, err := client.Do(request)
 	if err != nil {
