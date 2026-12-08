@@ -1,6 +1,19 @@
 package control
 
-import "github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
+import (
+	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
+)
+
+// New catalog selections require the same explicit CPU commitment the
+// original Runner enforces. Keep v5 readable for frozen operation ownership,
+// diagnostics and retirement without rewriting its originally selected VM.
+func (v dsgaVMProfile) validateCompactCatalogAdmission() error {
+	if v.CompactBoot != nil && (v.ProtocolVersion != 6 || v.RuntimeContractVersion != vmv1.RuntimeContractFixedCPU) {
+		return errDSGACreationPlan
+	}
+	return nil
+}
 
 func (v dsgaVMProfile) validateCompactProfile() error {
 	fixed := v.CompactBoot
@@ -10,7 +23,7 @@ func (v dsgaVMProfile) validateCompactProfile() error {
 	supply := v.supply()
 	kernel, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV1PhysicalKernelProfileID)
 	if err != nil || fixed.Validate() != nil || fixed.KernelSHA256 != kernel.KernelArtifactSHA256 ||
-		v.ProtocolVersion != 5 || v.Architecture != "amd64" || supply == nil || supply.ProtocolVersion != 1 || supply.QualifiedBirthVersion != 1 ||
+		(v.ProtocolVersion != 5 && v.ProtocolVersion != 6) || v.Architecture != "amd64" || supply == nil || supply.ProtocolVersion != 1 || supply.QualifiedBirthVersion != 1 ||
 		v.GenericGuest.PostgresBirth == nil || !v.GenericGuest.PostgresBirth.valid() ||
 		len(supply.Targets) != 1 || supply.Targets[0].VMMemoryBytes != fixed.MemoryBytes || v.ResourceLimits == nil ||
 		supply.Targets[0].NormalMemoryMaxBytes != v.ResourceLimits.MemoryMaxBytes ||

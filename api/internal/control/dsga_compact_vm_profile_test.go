@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootprotocol"
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/qualificationissuer"
@@ -35,6 +36,7 @@ func compactVMFixture(t *testing.T, major uint32) (createPayload, dsgaCreationPl
 	plan.VM.CompactBoot = &bootprotocol.CompactBoot{ProtocolVersion: 1, CPUMillicores: 500, MemoryBytes: 1 << 30,
 		KernelCoreKiB: 262144, KernelSHA256: kernel.KernelArtifactSHA256, PIDHardLimit: 301}
 	plan.VM.RunnerPodResources = &dsgaRunnerPodResources{500, 500, 4 << 30, 4 << 30}
+	plan.VM.ProtocolVersion, plan.VM.RuntimeContractVersion = 6, vmv1.RuntimeContractFixedCPU
 	s := plan.VM.supply()
 	s.QualifiedBirthVersion = 1
 	s.Targets = []qualificationissuer.QualifiedIntent{{VMMemoryBytes: 1 << 30, NormalMemoryMaxBytes: plan.VM.ResourceLimits.MemoryMaxBytes}}
@@ -57,6 +59,19 @@ func TestDSGACompactProjectionUsesOneOriginalGeometry(t *testing.T) {
 			}
 			if vm.Spec.Guest.CPUs.Min != 500 || vm.Spec.Guest.CPUs.Max != 500 || vm.Spec.Guest.MemorySlots.Min != 64 || vm.Spec.Guest.MemorySlots.Max != 64 {
 				t.Fatalf("rendered VM differs from the original fixed CPU/memory: %+v", vm.Spec.Guest)
+			}
+			entitlement, reserved, err := vm.Spec.DSGARuntimeCPUBudget()
+			if err != nil || entitlement != 500 || reserved != 500 || vm.Spec.DSGABootstrap.RuntimeContractVersion != vmv1.RuntimeContractFixedCPU {
+				t.Fatalf("real Runner rejects the projected Compact CPU contract: maximum %d, reserved %d, %v", entitlement, reserved, err)
+			}
+			old := plan
+			old.VM.ProtocolVersion, old.VM.RuntimeContractVersion = 5, 0
+			previous, err := renderDSGAVM(p, old)
+			if err != nil || previous.Spec.DSGABootstrap.RuntimeContractVersion != 0 {
+				t.Fatalf("frozen historical Compact plan could not be read with its original contract: %v", err)
+			}
+			if old.VM.validateCompactCatalogAdmission() == nil {
+				t.Fatal("historical v5 Compact runtime reopened for new orders")
 			}
 			changed := plan.VM.clone()
 			changed.CompactBoot.CPUMillicores = 750

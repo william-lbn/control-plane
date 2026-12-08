@@ -81,6 +81,15 @@ func TestDSGACompactPublicCatalogAndSupply(t *testing.T) {
 			t.Fatal("elastic profile admitted fixed-only supply")
 		}
 	}
+	for i := range catalog.Releases {
+		if catalog.Releases[i].Creation.VM.CompactBoot != nil {
+			catalog.Releases[i].Creation.VM.ProtocolVersion, catalog.Releases[i].Creation.VM.RuntimeContractVersion = 5, 0
+		}
+	}
+	setDSGACatalog(t, catalog)
+	if _, err := selectDSGAFlavorPolicy("neon", 17, "test", "compact"); err == nil {
+		t.Fatal("public catalog admitted historical v5 Compact source without an original fixed CPU contract")
+	}
 }
 
 func TestDSGACompactSuspensionPreservesOriginalSelection(t *testing.T) {

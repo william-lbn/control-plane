@@ -36,6 +36,9 @@ func readDSGARuntimePolicies(namespace string) ([]dsgaProjectPolicy, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := policy.Creation.VM.validateCompactCatalogAdmission(); err != nil {
+			return nil, err
+		}
 		return []dsgaProjectPolicy{policy}, nil
 	}
 	var catalog dsgaRuntimeCatalog
@@ -57,6 +60,9 @@ func readDSGARuntimePolicies(namespace string) ([]dsgaProjectPolicy, error) {
 		// 新目录显式选择PG版本及硬预算合同v3；历史v2不被迁移或自动改写。
 		if policy.Creation.PostgresVersion == 0 || policy.Creation.NativeBootstrapVersion.selected() != 3 {
 			return nil, errDSGACreationPlan
+		}
+		if err := policy.Creation.VM.validateCompactCatalogAdmission(); err != nil {
+			return nil, err
 		}
 		if _, err := validateDSGAProjectPolicy(namespace, policy); err != nil {
 			return nil, err
