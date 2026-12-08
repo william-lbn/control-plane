@@ -33,6 +33,7 @@ func cacheSupplyFixture(t *testing.T, pg uint32) (createPayload, dsgaCreationPla
 		},
 		Transitions: []qualificationissuer.NormalAllocationEdge{{From: "cold", To: "warm"}, {From: "warm", To: "cold"}},
 	}
+	enableCacheTemplatesFixture(t, plan.VM.GenericGuest, false)
 	return input, plan
 }
 

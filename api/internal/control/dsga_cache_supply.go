@@ -25,6 +25,7 @@ import (
 // The immutable flavor supplies workload vectors. The issuer still derives
 // every limit and peak from the original VM, Base and physical Guest source.
 type dsgaCacheAllocationProfile struct {
+	Strategy        *dsgaCacheStrategy                           `json:"strategy,omitempty"`
 	ProtocolVersion uint32                                       `json:"protocol_version"`
 	Targets         []qualificationissuer.NormalAllocationIntent `json:"targets"`
 	Transitions     []qualificationissuer.NormalAllocationEdge   `json:"transitions"`
@@ -74,6 +75,10 @@ func (p dsgaCacheAllocationProfile) validate(memory dsgapi.Uint64) error {
 				queue = append(queue, edge.To)
 			}
 		}
+	}
+	if p.Strategy != nil && (p.Strategy.RequestDeadlineSeconds < 60 || p.Strategy.RequestDeadlineSeconds > 3600 ||
+		p.strategyPolicy().Validate() != nil) {
+		return errDSGACreationPlan
 	}
 	if len(reachable) != len(targets) {
 		return errDSGACreationPlan
@@ -176,7 +181,11 @@ func (b *dsgaCreationBinding) issueDSGACacheQualification(ctx context.Context, c
 	if err := sameDSGACacheBirth(fresh, selected, vm.Status.Node, vm.Status.PodName); err != nil {
 		return selected, err
 	}
-	return runtimeselection.WithCacheAllocationQualification(selected, result.Source)
+	selected, err = runtimeselection.WithCacheAllocationQualification(selected, result.Source)
+	if err != nil {
+		return selected, err
+	}
+	return plan.VM.cacheAllocationProfile().authorizeCacheStrategy(selected, b.intent.createPayload)
 }
 
 func authenticateDSGACacheResult(ctx context.Context, reader *budgetclaims.Reader, base budget.QualificationSource, result qualificationissuer.Result) error {

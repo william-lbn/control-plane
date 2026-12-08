@@ -99,6 +99,10 @@ func (p *dsgaSupplyProfile) clone() *dsgaSupplyProfile {
 		cache := *p.CacheAllocation
 		cache.Targets = slices.Clone(cache.Targets)
 		cache.Transitions = slices.Clone(cache.Transitions)
+		if cache.Strategy != nil {
+			strategy := *cache.Strategy
+			cache.Strategy = &strategy
+		}
 		v.CacheAllocation = &cache
 	}
 	return &v

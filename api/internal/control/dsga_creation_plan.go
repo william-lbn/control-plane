@@ -239,6 +239,9 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 		plan.Budget.MinimumGuestMemoryBytes < slot || plan.Budget.MinimumGuestMemoryBytes%slot != 0 || plan.Budget.MinimumGuestMemoryBytes > minGuest {
 		return errDSGACreationPlan
 	}
+	if cache := plan.VM.cacheAllocationProfile(); cache != nil && cache.Strategy != nil && !plan.LogicalBufferDemand {
+		return errDSGACreationPlan
+	}
 	if err := plan.validateSupply(p); err != nil {
 		return err
 	}
@@ -280,6 +283,9 @@ func makeDSGACreationPlan(p createPayload, policy dsgaCreationPolicy, now time.T
 	entropy[32+6] = (entropy[32+6] & 0x0f) | 0x40
 	entropy[32+8] = (entropy[32+8] & 0x3f) | 0x80
 	uuid := hex.EncodeToString(entropy[32:])
+	if cache := policy.VM.cacheAllocationProfile(); cache != nil && cache.Strategy != nil {
+		policy.LogicalBufferDemand = true
+	}
 	plan := dsgaCreationPlan{dsgaCreationIdentity: dsgaCreationIdentity{NativeBootstrapVersion: policy.NativeBootstrapVersion, ProtocolVersion: 1, PostgresVersion: policy.postgresVersion(), Namespace: policy.Namespace, Incarnation: hex.EncodeToString(entropy[:16]), ComputeInstanceID: "ci_" + hex.EncodeToString(entropy[16:32])},
 		Image: policy.Image, FlavorID: policy.FlavorID, LogicalBufferDemand: policy.LogicalBufferDemand, SlotWALKeepMiB: policy.SlotWALKeepMiB,
 		OperationUUID: fmt.Sprintf("%s-%s-%s-%s-%s", uuid[:8], uuid[8:12], uuid[12:16], uuid[16:20], uuid[20:]),
