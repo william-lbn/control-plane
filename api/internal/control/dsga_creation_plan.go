@@ -69,10 +69,13 @@ type dsgaNativeBootstrap struct {
 
 type dsgaCreationPlan struct {
 	dsgaCreationIdentity
-	Image               string `json:"image"`
-	FlavorID            string `json:"flavor_id,omitempty"`
-	LogicalBufferDemand bool   `json:"logical_buffer_demand,omitempty"`
-	SlotWALKeepMiB      uint32 `json:"slot_wal_keep_mib,omitempty"`
+	// Absent in previously persisted plans. Their immutable startup bytes
+	// must match the originally prepared Secret even after this upgrade.
+	CacheLFCBootMaximumMiB uint32 `json:"cache_lfc_boot_maximum_mib,omitempty"`
+	Image                  string `json:"image"`
+	FlavorID               string `json:"flavor_id,omitempty"`
+	LogicalBufferDemand    bool   `json:"logical_buffer_demand,omitempty"`
+	SlotWALKeepMiB         uint32 `json:"slot_wal_keep_mib,omitempty"`
 	// UUID与时间只在接受原意图前生成一次，恢复不重新读取时钟或分配随机值。
 	OperationUUID   string              `json:"operation_uuid"`
 	AcceptedAt      string              `json:"accepted_at"`
@@ -242,6 +245,10 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 	if cache := plan.VM.cacheAllocationProfile(); cache != nil && cache.Strategy != nil && !plan.LogicalBufferDemand {
 		return errDSGACreationPlan
 	}
+	if limit := plan.CacheLFCBootMaximumMiB; limit != 0 &&
+		uint64(limit) != plan.VM.cacheAllocationProfile().lfcMaximumMiB() {
+		return errDSGACreationPlan
+	}
 	if err := plan.validateSupply(p); err != nil {
 		return err
 	}
@@ -290,6 +297,11 @@ func makeDSGACreationPlan(p createPayload, policy dsgaCreationPolicy, now time.T
 		Image: policy.Image, FlavorID: policy.FlavorID, LogicalBufferDemand: policy.LogicalBufferDemand, SlotWALKeepMiB: policy.SlotWALKeepMiB,
 		OperationUUID: fmt.Sprintf("%s-%s-%s-%s-%s", uuid[:8], uuid[8:12], uuid[12:16], uuid[16:20], uuid[20:]),
 		AcceptedAt:    now.UTC().Format(time.RFC3339Nano), MemorySlotBytes: policy.MemorySlotBytes, Budget: policy.Budget, VM: policy.VM.clone(), Storage: policy.Storage}
+	maximum := plan.VM.cacheAllocationProfile().lfcMaximumMiB()
+	if maximum > 1<<31-1 {
+		return dsgaCreationPlan{}, errDSGACreationPlan
+	}
+	plan.CacheLFCBootMaximumMiB = uint32(maximum)
 	if supply := plan.VM.supply(); supply != nil && supply.QualifiedBirthVersion == 1 {
 		if err := plan.selectBirthTargets(p); err != nil {
 			return dsgaCreationPlan{}, err
