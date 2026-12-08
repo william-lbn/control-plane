@@ -74,7 +74,8 @@ func (p *dsgaRunnerPodResources) requirements() core.ResourceRequirements {
 // 不从租户请求或恢复时env选择。v3冻结节点放置，v4冻结通用Guest启动，v5
 // 在原有启动合同上增加不可变Runner Pod硬资源预算；v6冻结CPU运行合同，旧版本保持原始投影。
 type dsgaVMProfile struct {
-	CompactBoot *bootprotocol.CompactBoot `json:"compact_boot,omitempty"`
+	CompactBoot    *bootprotocol.CompactBoot `json:"compact_boot,omitempty"`
+	PrivatePrewarm *dsgaPrivatePrewarmBirth  `json:"private_prewarm,omitempty"`
 	// v6显式选择原Runner/Node固定CPU承诺；旧计划保持零值和原始JSON投影。
 	RuntimeContractVersion uint32 `json:"runtime_contract_version,omitempty"`
 	ProtocolVersion        uint32 `json:"protocol_version"`
@@ -113,6 +114,9 @@ func (v dsgaVMProfile) validate() error {
 		return errDSGACreationPlan
 	}
 	if v.validateCompactProfile() != nil {
+		return errDSGACreationPlan
+	}
+	if v.PrivatePrewarm != nil && (!v.generic() || !v.canCreateVM() || !v.PrivatePrewarm.valid()) {
 		return errDSGACreationPlan
 	}
 	issuers := []string{v.SchedulerName, v.ServiceAccount}
@@ -232,6 +236,10 @@ func (v dsgaVMProfile) clone() dsgaVMProfile {
 	}
 	v.Placement = v.Placement.clone()
 	v.GenericGuest = v.GenericGuest.clone()
+	if v.PrivatePrewarm != nil {
+		copy := *v.PrivatePrewarm
+		v.PrivatePrewarm = &copy
+	}
 	return v
 }
 
@@ -319,6 +327,11 @@ func renderDSGAVM(p createPayload, plan dsgaCreationPlan) (*vmv1.VirtualMachine,
 		vm.Spec.Guest.Env = nil
 		vm.Spec.Disks = nil
 		vm.Spec.TLS = nil
+		if v.PrivatePrewarm != nil {
+			if err := v.PrivatePrewarm.apply(vm); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if _, err := vm.ValidateCreate(); err != nil {
 		return nil, errDSGACreationPlan

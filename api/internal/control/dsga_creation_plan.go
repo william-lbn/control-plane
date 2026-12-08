@@ -193,6 +193,16 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 	if plan.VM != (dsgaVMProfile{}) && plan.VM.validate() != nil {
 		return errDSGACreationPlan
 	}
+	if prewarm := plan.VM.PrivatePrewarm; prewarm != nil {
+		if prewarm.Trust.Namespace != plan.Namespace {
+			return errDSGACreationPlan
+		}
+		if p.EndpointID != "" {
+			if _, err := prewarm.Trust.ServerName(kubeName(p.EndpointID)); err != nil {
+				return errDSGACreationPlan
+			}
+		}
+	}
 	if plan.VM.generic() && (plan.NativeBootstrapVersion.selected() != 3 || plan.VM.ResourceLimits.SystemMemoryMaxBytes == 0 || plan.VM.GenericGuest.validateNative(plan.PostgresVersion, plan.Budget) != nil) {
 		return errDSGACreationPlan
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/bootstrap"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 	"github.com/neondatabase/autoscaling/pkg/dsga/owner"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	coordclient "k8s.io/client-go/kubernetes/typed/coordination/v1"
@@ -57,8 +58,9 @@ type dsgaCredentialConfig struct {
 		} `json:"dynamic_shared_buffers"`
 	} `json:"spec"`
 	Ctl struct {
-		PrivatePrewarm *dsgaPrivatePrewarmTarget `json:"private_prewarm,omitempty"`
-		JWKS           struct {
+		PrivatePrewarm    *dsgaPrivatePrewarmTarget          `json:"private_prewarm,omitempty"`
+		PrivatePrewarmTLS *resourceguard.RuntimePrewarmTrust `json:"private_prewarm_tls,omitempty"`
+		JWKS              struct {
 			Keys []struct {
 				Kty string   `json:"kty"`
 				Crv string   `json:"crv"`

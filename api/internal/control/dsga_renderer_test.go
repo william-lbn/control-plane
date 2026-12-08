@@ -21,7 +21,7 @@ func dsgaRenderFixture() dsgaRenderCredentials {
 	verifier := "SCRAM-SHA-256$4096:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 16)) + "$" +
 		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)) + ":" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{4}, 32))
-	return dsgaRenderCredentials{verifier, verifier, key.Public().(ed25519.PublicKey)}
+	return dsgaRenderCredentials{ApplicationVerifier: verifier, ProbeVerifier: verifier, ControlPublicKey: key.Public().(ed25519.PublicKey)}
 }
 
 func TestDSGARendererDeterministicPrimaryAndReplicaSafety(t *testing.T) {

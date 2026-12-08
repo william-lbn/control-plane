@@ -143,7 +143,18 @@ func (binding *dsgaCreationBinding) renderDSGABootstrap(ctx context.Context, vm 
 	if snapshot.reference() != plan.Credentials || !binding.verifyCredentialProvenance(ctx, secret, plan) {
 		return nil, errDSGACredentialSource
 	}
-	data, err := renderDSGABootstrapFiles(binding.intent.createPayload, plan, string(vm.UID), snapshot.credentials)
+	credentials := snapshot.credentials
+	if private := plan.VM.PrivatePrewarm; private != nil {
+		if err := binding.confirmCredentialSource(ctx, vm, snapshot); err != nil {
+			return nil, err
+		}
+		target, err := private.ensureService(ctx, clients.CoreV1(), vm, binding.intent.createPayload, binding.operationID)
+		if err != nil {
+			return nil, err
+		}
+		credentials.PrewarmTarget = &target
+	}
+	data, err := renderDSGABootstrapFiles(binding.intent.createPayload, plan, string(vm.UID), credentials)
 	if err != nil {
 		return nil, err
 	}

@@ -26,6 +26,7 @@ type dsgaRenderCredentials struct {
 	ApplicationVerifier string
 	ProbeVerifier       string
 	ControlPublicKey    ed25519.PublicKey
+	PrewarmTarget       *dsgaPrivatePrewarmTarget
 }
 
 // typed JSON避免预算经map[string]any/float64往返，并限制可输出的配置面。
@@ -144,9 +145,16 @@ func renderDSGAComputeBootstrap(p createPayload, plan dsgaCreationPlan, vmUID st
 		},
 	}
 	if plan.VM.generic() {
-		// 本发行没有Guest证书挂载；管理JWT公钥在原Runtime启动前已固定。
-		// 外部SQL/管理TLS仍由Proxy/Gateway承担，不能引用不存在的证书路径。
-		document["compute_ctl_config"].(map[string]any)["tls"] = nil
+		ctl := document["compute_ctl_config"].(map[string]any)
+		ctl["tls"] = nil
+		if private := plan.VM.PrivatePrewarm; private != nil {
+			target := credentials.PrewarmTarget
+			if target == nil || target.ServiceUID == "" || target.Port != private.Trust.Port || target.ClusterDomain != private.Trust.ClusterDomain {
+				return nil, errDSGARender
+			}
+			ctl["private_prewarm"] = target
+			ctl["private_prewarm_tls"] = private.Trust
+		}
 	}
 	encoded, err := json.Marshal(document)
 	if err != nil || len(encoded) > 1<<20 {
