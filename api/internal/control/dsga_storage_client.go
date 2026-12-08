@@ -133,21 +133,32 @@ func dsgaStorageClientSnapshotAccess(namespace string, p dsgaStorageProfile, ser
 		// 即使平台误把额外字段放进只读Secret，也不能向Adapter提升写能力。
 		writeToken = ""
 	}
+	client, err := newDSGAStorageHTTP(p.ServiceName+"."+namespace+".svc", caPEM)
+	if err != nil {
+		return nil, err
+	}
+	return &dsgaStorageClient{profile: p, namespace: namespace, base: "https://" + net.JoinHostPort(service.Spec.ClusterIP, strconv.Itoa(int(p.Port))), readToken: readToken, writeToken: writeToken, publicKey: bytes.Clone(public), http: client}, nil
+}
+
+func newDSGAStorageHTTP(dnsName string, caPEM []byte) (*http.Client, error) {
 	ca := x509.NewCertPool()
-	if !ca.AppendCertsFromPEM(bytes.Clone(caPEM)) {
+	if len(caPEM) == 0 || len(caPEM) > 64<<10 || !ca.AppendCertsFromPEM(caPEM) {
 		return nil, errDSGAStorageManagement
 	}
 	transport := &http.Transport{Proxy: nil, MaxConnsPerHost: 8, MaxIdleConns: 8, MaxIdleConnsPerHost: 8, IdleConnTimeout: 30 * time.Second,
 		DisableCompression: true, DialContext: dialInternalService, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, MaxResponseHeaderBytes: 64 << 10,
-		TLSClientConfig: &tls.Config{RootCAs: ca, ServerName: p.ServiceName + "." + namespace + ".svc", MinVersion: tls.VersionTLS12}}
-	client := &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &dsgaStorageClient{profile: p, namespace: namespace, base: "https://" + net.JoinHostPort(service.Spec.ClusterIP, strconv.Itoa(int(p.Port))), readToken: readToken, writeToken: writeToken, publicKey: bytes.Clone(public), http: client}, nil
+		TLSClientConfig: &tls.Config{RootCAs: ca, ServerName: dnsName, MinVersion: tls.VersionTLS12}}
+	return &http.Client{Timeout: 15 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 // 对齐官方Scope::Scrubber/PageServerApi及其Admin兼容规则；不是自造scope。
 // 原生token可无exp，若带exp/nbf则仍按标准时间校验。严格原始JSON拒绝重复键，
 // 避免Go map与Rust Claims对同一签名有不同解释；任何错误都不回显token内容。
 func validDSGAStorageToken(token string, key ed25519.PublicKey, required string) bool {
+	return validDSGAStorageTokenScope(token, key, required, true)
+}
+
+func validDSGAStorageTokenScope(token string, key ed25519.PublicKey, required string, allowAdmin bool) bool {
 	if len(key) != ed25519.PublicKeySize || (required != "scrubber" && required != "pageserverapi") || len(token) == 0 || len(token) > 16<<10 || strings.ContainsAny(token, "\r\n\t ") {
 		return false
 	}
@@ -170,7 +181,7 @@ func validDSGAStorageToken(token string, key ed25519.PublicKey, required string)
 		return false
 	}
 	scope, ok := claims["scope"].(string)
-	return ok && (scope == required || scope == "admin")
+	return ok && (scope == required || (allowAdmin && scope == "admin"))
 }
 
 func (c *dsgaStorageClient) CloseIdleConnections() {
