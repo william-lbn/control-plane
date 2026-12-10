@@ -241,7 +241,13 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	suffix := "-management." + proxy.broker.kube.namespace + ".svc"
 	workload := strings.TrimSuffix(r.TLS.ServerName, suffix)
 	bearer, valid := owner.BearerToken(r.Header.Get("Authorization"))
-	if !strings.HasSuffix(r.TLS.ServerName, suffix) || !computeWorkloadPattern.MatchString(workload) || !valid {
+	var workerRaw string
+	var workerRequest dsgapi.PrewarmOwnerCommand
+	var workerAuthorized bool
+	if !valid && scopedPrewarm {
+		workerRaw, workerRequest, workerAuthorized = decodeDSGAWorkerScopedStartAuth(r.Header.Get("Authorization"), time.Now())
+	}
+	if !strings.HasSuffix(r.TLS.ServerName, suffix) || !computeWorkloadPattern.MatchString(workload) || !valid && !workerAuthorized {
 		deny(http.StatusUnauthorized)
 		return
 	}
@@ -289,8 +295,15 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusServiceUnavailable)
 		return
 	}
-	claims, valid := validDSGAProxyJWT(bearer, workload, config, time.Now())
-	if !valid {
+	var claims dsgaProxyClaims
+	if workerAuthorized {
+		identity := workerRequest.Command.Instance
+		claims = dsgaProxyClaims{Scope: "compute_ctl:dsga", VMUID: identity.VMUID,
+			ComputeInstanceID: identity.ComputeInstanceID, IssuerEpoch: workerRequest.Command.ExpectedOwnerEpoch}
+	} else {
+		claims, valid = validDSGAProxyJWT(bearer, workload, config, time.Now())
+	}
+	if !valid && !workerAuthorized {
 		deny(http.StatusUnauthorized)
 		return
 	}
@@ -365,6 +378,37 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer client.CloseIdleConnections()
+	}
+	if workerAuthorized {
+		installed := snapshot.VirtualMachine().Annotations[dsgapi.PrewarmCommandAnnotation]
+		if !validDSGAWorkerScopedStart(workerRaw, installed, workerRequest, body, snapshot) {
+			deny(http.StatusForbidden)
+			return
+		}
+		binding := store.Binding()
+		lease, err := proxy.broker.coord.Leases(binding.Namespace).Get(preflight, owner.LeaseName(binding), metav1.GetOptions{})
+		if err != nil || lease == nil {
+			deny(http.StatusForbidden)
+			return
+		}
+		claim := owner.Ownership{Namespace: binding.Namespace, VMName: binding.Name, VMUID: binding.VMUID,
+			Incarnation: binding.Incarnation, LeaseUID: lease.UID, HolderID: snapshot.State().Owner.HolderID, IssuerEpoch: claims.IssuerEpoch}
+		signingKey, compute, err := proxy.broker.signingIdentity(preflight, workload, secret.Labels["neon-control/project-id"], endpoint, claim, snapshot)
+		if err != nil || compute != claims.ComputeInstanceID {
+			deny(http.StatusForbidden)
+			return
+		}
+		latest, currentLease, err := owner.VerifyCurrent(preflight, proxy.broker.coord, store, claim)
+		if err != nil || latest == nil || !dsgaOwnerLeaseFresh(currentLease, time.Now()) ||
+			!validDSGAWorkerScopedStart(workerRaw, latest.VirtualMachine().Annotations[dsgapi.PrewarmCommandAnnotation], workerRequest, body, latest) {
+			deny(http.StatusForbidden)
+			return
+		}
+		bearer = dsgaWorkerNativePrewarmToken(signingKey, workload, claims, workerRequest.ExpiresAt, time.Now())
+		if bearer == "" {
+			deny(http.StatusForbidden)
+			return
+		}
 	}
 	stop()
 	request, err := http.NewRequestWithContext(ctx, r.Method, upstream+r.URL.Path, bytes.NewReader(body))
