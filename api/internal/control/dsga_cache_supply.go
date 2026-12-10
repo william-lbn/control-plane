@@ -45,7 +45,7 @@ func (p dsgaCacheAllocationProfile) validate(memory dsgapi.Uint64) error {
 	for _, target := range p.Targets {
 		value := vector{target.Buffers, target.LFCLimitBytes}
 		if dsgapi.ValidateID(target.ID, "cache target") != nil || target.VMMemoryBytes != memory ||
-			target.Buffers < 16 || target.LFCLimitBytes%(1<<20) != 0 || targets[target.ID] != (vector{}) || vectors[value] {
+			target.Buffers < 16 || target.LFCLimitBytes%(1<<20) != 0 || target.LFCLimitBytes>>20 > 1<<31-1 || targets[target.ID] != (vector{}) || vectors[value] {
 			return errDSGACreationPlan
 		}
 		targets[target.ID], vectors[value] = value, true
@@ -84,6 +84,19 @@ func (p dsgaCacheAllocationProfile) validate(memory dsgapi.Uint64) error {
 		return errDSGACreationPlan
 	}
 	return nil
+}
+
+// PostgreSQL preallocates LFC metadata to this boot ceiling. Runtime activation
+// remains zero until an authenticated allocation completes the original Plan2.
+func (p *dsgaCacheAllocationProfile) lfcMaximumMiB() uint64 {
+	if p == nil {
+		return 0
+	}
+	var maximum uint64
+	for _, target := range p.Targets {
+		maximum = max(maximum, uint64(target.LFCLimitBytes)>>20)
+	}
+	return maximum
 }
 
 func (p dsgaCacheAllocationProfile) validateBoot(b dsgaBootstrapBudget) error {

@@ -110,7 +110,8 @@ func (v dsgaVMProfile) validate() error {
 	}
 	if supply := v.supply(); supply != nil && (supply.hasAutomaticPolicy() == v.fixedMemoryProfile() ||
 		supply.CacheAllocation != nil && (v.CompactBoot != nil || v.GenericGuest.usesRuntime4() || v.ProtocolVersion < 5 ||
-			!v.cacheAllocationZeroPools() || v.GenericGuest.validateNormalCacheTemplates() != nil)) {
+			!v.cacheAllocationZeroPools() || v.GenericGuest.validateNormalCacheTemplates() != nil ||
+			supply.CacheAllocation.lfcMaximumMiB() > uint64(v.ResourceLimits.MemoryMaxBytes)>>20)) {
 		return errDSGACreationPlan
 	}
 	if v.validateCompactProfile() != nil {

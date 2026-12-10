@@ -97,7 +97,10 @@ func renderDSGAComputeBootstrap(p createPayload, plan dsgaCreationPlan, vmUID st
 		option("shared_preload_libraries", "neon,pg_stat_statements", "string"),
 		// 未登记预算/排空接口的后台扩展不能沿用旧模板自动预载；LFC同样不
 		// 从旧规格推测占用。完整预算worker到位后才允许按受支持profile启用。
-		option("neon.max_file_cache_size", "0", "string"),
+		option("neon.max_file_cache_size", strconv.FormatUint(uint64(plan.CacheLFCBootMaximumMiB), 10), "string"),
+	}
+	if plan.CacheLFCBootMaximumMiB != 0 {
+		settings = append(settings, option("neon.file_cache_size_limit", "0", "string"))
 	}
 	if birth != nil {
 		settings = append(settings, option("max_worker_processes", strconv.FormatUint(uint64(birth.MaxWorkerProcesses), 10), "integer"))
