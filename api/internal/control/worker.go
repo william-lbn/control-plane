@@ -72,7 +72,7 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, s.operationBudget(action))
 	defer cancel()
 	leaseDone := make(chan struct{})
 	go func() {

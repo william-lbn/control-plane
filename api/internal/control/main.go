@@ -29,27 +29,28 @@ import (
 var migrations embed.FS
 
 type server struct {
-	birthRanges        birthRangeCache
-	db                 *pgxpool.Pool
-	kube               *kubeClient
-	logger             *slog.Logger
-	idempotencyKey     []byte
-	proxyHost          string
-	proxyPort          string
-	secureCookies      bool
-	backendKeys        *backendKeyring
-	processRole        processRole
-	serviceProbePolicy serviceProbePolicy
-	storage            *storageBlobs
-	functions          *functionsPlatform
-	ai                 *aigateway.Config
-	aiProviders        *aiProviderSettings
-	consoleOIDC        *consoleOIDCSettings
-	platform           *platformPolicy
-	billing            *billingSettings
-	functionSlotsOnce  sync.Once
-	functionSlots      chan struct{}
-	realtime           *realtimeRuntime
+	computeStartupBudget time.Duration
+	birthRanges          birthRangeCache
+	db                   *pgxpool.Pool
+	kube                 *kubeClient
+	logger               *slog.Logger
+	idempotencyKey       []byte
+	proxyHost            string
+	proxyPort            string
+	secureCookies        bool
+	backendKeys          *backendKeyring
+	processRole          processRole
+	serviceProbePolicy   serviceProbePolicy
+	storage              *storageBlobs
+	functions            *functionsPlatform
+	ai                   *aigateway.Config
+	aiProviders          *aiProviderSettings
+	consoleOIDC          *consoleOIDCSettings
+	platform             *platformPolicy
+	billing              *billingSettings
+	functionSlotsOnce    sync.Once
+	functionSlots        chan struct{}
+	realtime             *realtimeRuntime
 }
 
 func env(name, fallback string) string {
@@ -150,6 +151,10 @@ func runProcess(ctx context.Context, role processRole) error {
 	if err := validateFunctionPublicOrigin(); err != nil {
 		return err
 	}
+	startup, err := parseComputeStartupBudget(os.Getenv(computeStartupBudgetEnv))
+	if err != nil {
+		return err
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	if _, err := sqlConnectTimeout(); err != nil {
 		return err
@@ -179,7 +184,7 @@ func runProcess(ctx context.Context, role processRole) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes config: %w", err)
 	}
-	s := &server{db: db, kube: kube, logger: logger, processRole: role,
+	s := &server{db: db, kube: kube, logger: logger, processRole: role, computeStartupBudget: startup,
 		proxyHost:     env("NEON_PROXY_HOST", "192.168.146.100"),
 		proxyPort:     env("NEON_PROXY_PORT", "30432"),
 		secureCookies: os.Getenv("NEON_COOKIE_SECURE") == "true"}

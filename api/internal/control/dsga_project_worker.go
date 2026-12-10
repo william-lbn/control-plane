@@ -329,7 +329,7 @@ func dsgaInitializationFailureReason(err error) string {
 }
 
 func (binding *dsgaCreationBinding) waitOriginalCompute(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, binding.server.startupBudget())
 	defer cancel()
 	lastPhase := "" // No VM phase has been observed until originalCompute succeeds.
 	runnerReason := ""
