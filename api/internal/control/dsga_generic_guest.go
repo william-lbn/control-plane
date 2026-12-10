@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	dsgapi "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
@@ -84,8 +85,11 @@ func (p *dsgaGenericGuestProfile) validateHugeSupply(limits resourceguard.Limits
 	if resourceguard.ValidateGuestHugeCreationTemplates(p.PolicyTemplates) != nil {
 		return errDSGACreationPlan
 	}
+	if p.Supply.HugePoolCeiling != nil && (len(p.Supply.Targets) == 0 || !slices.Equal(limits.HugePools, p.Supply.Targets[0].HugePools)) {
+		return errDSGACreationPlan
+	}
 	for _, intent := range p.Supply.Targets {
-		target, err := intent.GuestHugeCreationTarget(limits)
+		target, err := intent.GuestHugeCreationTarget(p.Supply.hugeTargetLimits(limits))
 		if err != nil || resourceguard.ValidateGuestPagePoolTargetBuffers(p.PolicyTemplates, target, birthBytes) != nil {
 			return errDSGACreationPlan
 		}

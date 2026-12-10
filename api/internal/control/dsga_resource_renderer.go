@@ -25,6 +25,10 @@ func renderDSGAResourceBootstrap(p createPayload, plan dsgaCreationPlan, vmUID s
 	s := resourceguard.SourceConfig{ProtocolVersion: 1, Config: resourceguard.Config{VMUID: vmUID, ComputeInstanceID: plan.ComputeInstanceID, StateDir: resourceguard.FixedStateDir, SystemCgroup: plan.VM.ResourceLimits.SystemMemoryMaxBytes != 0}, CompactBoot: plan.VM.CompactBoot, IssuerEpoch: 1, BudgetCommitmentID: "bootstrap-" + plan.OperationUUID, Limits: *plan.VM.ResourceLimits, ControlPublicKey: base64.RawURLEncoding.EncodeToString(credentials.ControlPublicKey)}
 	if plan.VM.generic() {
 		s.Config.ExecutionModel = resourceguard.TrustedControllerExecutionModel
+		if supply := plan.VM.supply(); supply != nil && supply.HugePoolCeiling != nil {
+			s.ProtocolVersion = 2
+			s.HugePoolCeiling = supply.HugePoolCeiling
+		}
 	}
 	if s.Validate() != nil {
 		return nil, errDSGARender

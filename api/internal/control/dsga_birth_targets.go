@@ -7,6 +7,7 @@ import (
 	dsgapi "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/qualificationissuer"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
 // Both the guest and the policy engine must start in the same exact state.
@@ -65,7 +66,7 @@ func (p *dsgaCreationPlan) selectBirthTargets(input createPayload) error {
 	if !s.Automatic.Allows(policy.Target{VMMemoryBytes: low}) || !s.Automatic.Allows(policy.Target{VMMemoryBytes: high}) {
 		return errDSGAProjectBounds
 	}
-	if low == s.Targets[0].VMMemoryBytes && high == s.Targets[len(s.Targets)-1].VMMemoryBytes {
+	if s.HugePoolCeiling == nil && low == s.Targets[0].VMMemoryBytes && high == s.Targets[len(s.Targets)-1].VMMemoryBytes {
 		if len(s.Targets) == 1 {
 			// The complete single-memory policy already defines its startup state.
 			// Preserve the other buffer targets for cache-only transitions.
@@ -93,12 +94,19 @@ func (p *dsgaCreationPlan) selectBirthTargets(input createPayload) error {
 	first := targets[0]
 	if s.ProtocolVersion == 2 {
 		for _, target := range targets {
-			if _, err := target.GuestHugeCreationTarget(*p.VM.ResourceLimits); err != nil {
+			if _, err := target.GuestHugeCreationTarget(s.hugeTargetLimits(*p.VM.ResourceLimits)); err != nil {
 				return errDSGACreationPlan
 			}
 		}
 	}
 	s.Targets, s.Automatic.Targets = targets, automatic
+	if s.HugePoolCeiling != nil {
+		ceiling, err := selectedPoolCeiling(targets)
+		if err != nil {
+			return err
+		}
+		s.HugePoolCeiling = ceiling
+	}
 	s.Automatic.MinimumVMMemoryBytes, s.Automatic.MaximumVMMemoryBytes = low, high
 	p.VM.ResourceLimits.MemoryMaxBytes = first.NormalMemoryMaxBytes
 	if s.ProtocolVersion == 2 {
@@ -114,6 +122,34 @@ func (p *dsgaCreationPlan) selectBirthTargets(input createPayload) error {
 		p.Budget.BootstrapBufferBytes = size
 	}
 	return nil
+}
+
+// Project only the selected targets. Multiple hstates can peak in different
+// targets, so the ceiling cannot be copied from the largest memory size.
+func selectedPoolCeiling(targets []qualificationissuer.QualifiedIntent) ([]resourceguard.HugePool, error) {
+	if len(targets) == 0 || len(targets[0].HugePools) == 0 {
+		return nil, errDSGACreationPlan
+	}
+	ceiling := slices.Clone(targets[0].HugePools)
+	for _, target := range targets {
+		if len(target.HugePools) != len(ceiling) {
+			return nil, errDSGACreationPlan
+		}
+		for i, pool := range target.HugePools {
+			if pool.PageSizeKB != ceiling[i].PageSizeKB || pool.PageSizeKB == 0 || (i > 0 && pool.PageSizeKB <= ceiling[i-1].PageSizeKB) {
+				return nil, errDSGACreationPlan
+			}
+			ceiling[i].Pages = max(ceiling[i].Pages, pool.Pages)
+		}
+	}
+	return ceiling, nil
+}
+
+func (s *dsgaSupplyProfile) hugeTargetLimits(limits resourceguard.Limits) resourceguard.Limits {
+	if s.HugePoolCeiling != nil {
+		limits.HugePools = s.HugePoolCeiling
+	}
+	return limits
 }
 
 func (g *dsgaGenericGuestProfile) setStartupBuffers(buffers uint32) error {

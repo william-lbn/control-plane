@@ -10,6 +10,7 @@ import (
 	dsgapi "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/qualificationissuer"
+	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
 // v2发行冻结供应所需的可信部署输入。这里没有资格事实、JWT或客户可指定的命令。
@@ -19,6 +20,7 @@ type dsgaSupplyProfile struct {
 	// qualification of the selected birth geometry, including one target.
 	CacheAllocation           *dsgaCacheAllocationProfile           `json:"cache_allocation,omitempty"`
 	QualifiedBirthVersion     uint32                                `json:"qualified_birth_version,omitempty"`
+	HugePoolCeiling           []resourceguard.HugePool              `json:"huge_pool_ceiling,omitempty"`
 	AgentNamespace            string                                `json:"agent_namespace"`
 	AgentServiceAccount       string                                `json:"agent_service_account"`
 	AgentDaemonSet            string                                `json:"agent_daemon_set"`
@@ -47,6 +49,12 @@ func (p *dsgaSupplyProfile) validate() error {
 		dsgapi.ValidateID(p.NodeReadClusterRole, "node read role") != nil || !filepath.IsAbs(p.ResourceReadHostDirectory) || filepath.Clean(p.ResourceReadHostDirectory) != p.ResourceReadHostDirectory ||
 		p.ResourceReadHostDirectory == "/" || len(validation.IsDNS1123Subdomain(p.ResourceReadSocketName)) != 0 || len(p.HostLeases) < 1 || len(p.HostLeases) > 128 || len(p.Targets) < 1 || len(p.Targets) > 32 {
 		return errDSGACreationPlan
+	}
+	if p.HugePoolCeiling != nil {
+		observed, err := selectedPoolCeiling(p.Targets)
+		if err != nil || p.ProtocolVersion != 2 || p.QualifiedBirthVersion != 1 || !slices.Equal(observed, p.HugePoolCeiling) {
+			return errDSGACreationPlan
+		}
 	}
 	if p.CacheAllocation != nil && (p.ProtocolVersion != 1 || p.QualifiedBirthVersion != 1 ||
 		len(p.Targets) != 1 || p.hasAutomaticPolicy() || p.CacheAllocation.validate(p.Targets[0].VMMemoryBytes) != nil) {
@@ -89,6 +97,7 @@ func (p *dsgaSupplyProfile) clone() *dsgaSupplyProfile {
 		return nil
 	}
 	v := *p
+	v.HugePoolCeiling = slices.Clone(p.HugePoolCeiling)
 	v.HostLeases = slices.Clone(p.HostLeases)
 	v.Targets = slices.Clone(p.Targets)
 	for i := range v.Targets {

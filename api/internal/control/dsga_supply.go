@@ -270,7 +270,7 @@ func (plan dsgaCreationPlan) matchSupplyQualification(qualified budget.PlatformQ
 		}
 		if s.ProtocolVersion == 2 {
 			// 发行冻结整组限额；签发方实测可用内存和 Outside 的各分项。
-			expected, err := target.GuestHugeCreationTarget(*plan.VM.ResourceLimits)
+			expected, err := target.GuestHugeCreationTarget(s.hugeTargetLimits(*plan.VM.ResourceLimits))
 			if err != nil || !reflect.DeepEqual(actual.Limits, expected) {
 				return errDSGACreationIdentity
 			}
