@@ -75,6 +75,27 @@ func TestDSGAPrewarmWorkerFreezesOriginalProviderPlanBeforeRegistration(t *testi
 	if matchDSGAPrewarmDispatchCheckpoint(requested, &checkpoint) {
 		t.Fatal("Owner checkpoint for a revised request was accepted")
 	}
+	post := dispatch
+	post.Stage = "watching"
+	if nextDSGAPrewarmOperationFact(dispatch, post) {
+		t.Fatal("unknown HTTP start advanced the original operation")
+	}
+	noRelease := false
+	native := dsgapi.PrewarmReceipt{ProtocolVersion: 1, Scope: "compute_local_prewarm_task", ReleaseAuthorized: &noRelease,
+		Origin: intent.Origin, Key: intent.Key, State: "admitted"}
+	post.StartReceipt = &native
+	if !nextDSGAPrewarmOperationFact(dispatch, post) {
+		t.Fatal("original Compute start was rejected")
+	}
+	native.State = "unknown"
+	if nextDSGAPrewarmOperationFact(dispatch, post) {
+		t.Fatal("unconfirmed start was treated as native admission")
+	}
+	native.State = "admitted"
+	native.Key.Instance.PGBootID++
+	if nextDSGAPrewarmOperationFact(dispatch, post) {
+		t.Fatal("receipt from a replacement PostgreSQL boot moved the original operation")
+	}
 }
 
 func TestDSGAPrewarmWorkerRejectsReplacementProviderAtRegistration(t *testing.T) {

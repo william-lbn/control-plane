@@ -170,7 +170,7 @@ func (s *server) prepareDSGAPrewarmWorkerOwner(ctx context.Context, worker strin
 			ExpectedOwnerEpoch: state.Owner.Epoch, Action: dsgapi.CoordinationPrepareScopedPrewarm, Key: fact.OriginalKey},
 	}
 	_, err = publishDSGAPrewarmOwnerCommand(ctx, current.client, current.binding, func(ctx context.Context) error {
-		return s.renewOperationLease(ctx, fact.Intent.Operation, worker)
+		return s.renewDSGAPrewarmLease(ctx, fact.Intent.Operation, worker)
 	}, saved, command, key, now)
 	if err != nil {
 		return err

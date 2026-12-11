@@ -76,7 +76,7 @@ func (s *server) registerDSGAPrewarmWorkerProviders(ctx context.Context, worker 
 		current.snapshot.State().Owner.Epoch != fact.OriginalKey.IssuerEpoch || fact.ProviderPlan.Budget.ExpiresAt <= uint64(time.Now().Unix()) {
 		return errDSGAPrewarmOwnerPending
 	}
-	if err := s.renewOperationLease(ctx, fact.Intent.Operation, worker); err != nil {
+	if err := s.renewDSGAPrewarmLease(ctx, fact.Intent.Operation, worker); err != nil {
 		return err
 	}
 	sources, err := runDSGAPrewarmProviderAction(ctx, s.kube, settings, *fact.ProviderPlan, dsgaPrewarmProviderRegister)
@@ -118,7 +118,8 @@ func (s *server) requestDSGAPrewarmDispatch(ctx context.Context, worker string, 
 }
 
 func matchDSGAPrewarmDispatchCheckpoint(fact dsgaPrewarmOperationFact, checkpoint *dsgapi.PrewarmCheckpoint) bool {
-	if !fact.validate() || fact.Stage != "dispatch_requested" || checkpoint == nil || checkpoint.Validate() != nil {
+	if !fact.validate() || fact.Stage != "dispatch_requested" && fact.Stage != "dispatch_frozen" ||
+		checkpoint == nil || checkpoint.Validate() != nil {
 		return false
 	}
 	return checkpoint.Phase == dsgapi.PrewarmProviderDispatchPending && checkpoint.Incarnation == fact.Intent.Incarnation &&
@@ -169,7 +170,7 @@ func (s *server) confirmDSGAPrewarmDispatch(ctx context.Context, worker string, 
 			Key: fact.OriginalKey, PrewarmProvider: &authorization},
 	}
 	_, err = publishDSGAPrewarmOwnerCommand(ctx, current.client, current.binding, func(ctx context.Context) error {
-		return s.renewOperationLease(ctx, fact.Intent.Operation, worker)
+		return s.renewDSGAPrewarmLease(ctx, fact.Intent.Operation, worker)
 	}, saved, command, key, now)
 	if err != nil {
 		return err

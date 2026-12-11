@@ -36,16 +36,21 @@ func (i dsgaPrewarmOperationIntent) validate() bool {
 
 type dsgaPrewarmOperationFact struct {
 	Intent              dsgaPrewarmOperationIntent `json:"intent"`
+	BranchID            string                     `json:"branch_id,omitempty"`
 	Stage               string                     `json:"stage"`
 	OriginalKey         *dsgapi.Key                `json:"original_key,omitempty"`
 	OriginalOrigin      string                     `json:"original_origin,omitempty"`
 	ProviderPlan        *dsgaPrewarmWorkerPlan     `json:"provider_plan,omitempty"`
 	FrozenRequestSHA256 string                     `json:"frozen_request_sha256,omitempty"`
+	StartReceipt        *dsgapi.PrewarmReceipt     `json:"start_receipt,omitempty"`
 	ProviderDrainSHA256 string                     `json:"provider_drain_sha256,omitempty"`
 }
 
 func (f dsgaPrewarmOperationFact) validate() bool {
-	if !f.Intent.validate() {
+	if !f.Intent.validate() || f.BranchID != "" && dsgapi.ValidateID(f.BranchID, "original prewarm branch") != nil {
+		return false
+	}
+	if f.StartReceipt != nil && (f.ProviderPlan == nil || f.StartReceipt.Validate(f.ProviderPlan.Intent) != nil || f.StartReceipt.State == "unknown") {
 		return false
 	}
 	if f.Stage == "queued" {
@@ -73,8 +78,12 @@ func (f dsgaPrewarmOperationFact) validate() bool {
 	}
 	switch f.Stage {
 	case "provider_planned", "provider_registered":
-		return f.FrozenRequestSHA256 == "" && f.ProviderDrainSHA256 == ""
-	case "dispatch_requested", "dispatch_frozen", "stopping":
+		return f.FrozenRequestSHA256 == "" && f.ProviderDrainSHA256 == "" && f.StartReceipt == nil
+	case "dispatch_requested", "dispatch_frozen":
+		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && f.ProviderDrainSHA256 == "" && f.StartReceipt == nil
+	case "watching":
+		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && f.ProviderDrainSHA256 == "" && f.StartReceipt != nil
+	case "stopping":
 		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && f.ProviderDrainSHA256 == ""
 	case "providers_drained":
 		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && canonicalPrewarmDigest(f.ProviderDrainSHA256)
@@ -84,10 +93,11 @@ func (f dsgaPrewarmOperationFact) validate() bool {
 }
 
 func nextDSGAPrewarmOperationFact(old, next dsgaPrewarmOperationFact) bool {
-	if !old.validate() || !next.validate() || old.Intent != next.Intent ||
+	if !old.validate() || !next.validate() || old.Intent != next.Intent || old.BranchID != next.BranchID ||
 		old.OriginalKey != nil && (next.OriginalKey == nil || *old.OriginalKey != *next.OriginalKey) ||
 		old.OriginalOrigin != "" && old.OriginalOrigin != next.OriginalOrigin ||
-		old.FrozenRequestSHA256 != "" && old.FrozenRequestSHA256 != next.FrozenRequestSHA256 {
+		old.FrozenRequestSHA256 != "" && old.FrozenRequestSHA256 != next.FrozenRequestSHA256 ||
+		old.StartReceipt != nil && (next.StartReceipt == nil || old.StartReceipt.State != next.StartReceipt.State) {
 		return false
 	}
 	if old.ProviderPlan != nil {
@@ -100,11 +110,14 @@ func nextDSGAPrewarmOperationFact(old, next dsgaPrewarmOperationFact) bool {
 			return false
 		}
 	}
+	if old.Stage == "dispatch_frozen" {
+		return next.Stage == "watching" || next.Stage == "stopping" && next.StartReceipt == nil
+	}
 	following := map[string]string{
 		"queued": "owner_selected", "owner_selected": "provider_planning", "provider_planning": "provider_planned",
 		"provider_planned":    "provider_registered",
 		"provider_registered": "dispatch_requested", "dispatch_requested": "dispatch_frozen",
-		"dispatch_frozen": "stopping", "stopping": "providers_drained",
+		"watching": "stopping", "stopping": "providers_drained",
 	}
 	return following[old.Stage] == next.Stage
 }
@@ -132,7 +145,7 @@ func (s *server) freezeDSGAPrewarmOperation(ctx context.Context, worker string, 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := assertCreateLeaseTx(ctx, tx, intent.Operation, worker); err != nil {
+	if err := assertDSGAPrewarmLease(ctx, tx, intent.Operation, worker); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE operations p SET payload=$1::jsonb
@@ -145,10 +158,10 @@ func (s *server) freezeDSGAPrewarmOperation(ctx context.Context, worker string, 
  AND (e.dsga_runtime_operation_id=r.id AND e.state='active' AND e.deleted_at IS NULL OR $12::boolean)
  AND r.id=$7 AND r.action=$8 AND r.state='succeeded'
  AND b.vm_uid=$9 AND b.config_uid=$10
- AND r.payload->'dsga_creation'->>'incarnation'=$11`,
+ AND r.payload->'dsga_creation'->>'incarnation'=$11 AND ($13='' OR e.branch_id=$13)`,
 		string(proposed), intent.Operation, dsgaPrewarmOperationAction, string(previous), intent.Project,
 		intent.Endpoint, intent.Runtime, dsgaResumeAction, intent.VMUID, intent.ConfigUID, intent.Incarnation,
-		next.Stage == "stopping" || next.Stage == "providers_drained")
+		next.Stage == "stopping" || next.Stage == "providers_drained", old.BranchID)
 	if err != nil {
 		return err
 	}
