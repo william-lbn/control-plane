@@ -74,7 +74,7 @@ func (f dsgaPrewarmOperationFact) validate() bool {
 	switch f.Stage {
 	case "provider_planned", "provider_registered":
 		return f.FrozenRequestSHA256 == "" && f.ProviderDrainSHA256 == ""
-	case "dispatch_frozen", "stopping":
+	case "dispatch_requested", "dispatch_frozen", "stopping":
 		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && f.ProviderDrainSHA256 == ""
 	case "providers_drained":
 		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && canonicalPrewarmDigest(f.ProviderDrainSHA256)
@@ -103,7 +103,8 @@ func nextDSGAPrewarmOperationFact(old, next dsgaPrewarmOperationFact) bool {
 	following := map[string]string{
 		"queued": "owner_selected", "owner_selected": "provider_planning", "provider_planning": "provider_planned",
 		"provider_planned":    "provider_registered",
-		"provider_registered": "dispatch_frozen", "dispatch_frozen": "stopping", "stopping": "providers_drained",
+		"provider_registered": "dispatch_requested", "dispatch_requested": "dispatch_frozen",
+		"dispatch_frozen": "stopping", "stopping": "providers_drained",
 	}
 	return following[old.Stage] == next.Stage
 }

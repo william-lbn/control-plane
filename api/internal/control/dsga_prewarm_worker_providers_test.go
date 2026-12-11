@@ -1,6 +1,9 @@
 package control
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -52,5 +55,52 @@ func TestDSGAPrewarmWorkerFreezesOriginalProviderPlanBeforeRegistration(t *testi
 	registered.ProviderPlan = &replacement
 	if nextDSGAPrewarmOperationFact(frozen, registered) {
 		t.Fatal("Worker replaced a provider after reserving the original grant")
+	}
+	registered.ProviderPlan = &plan
+	requested := registered
+	requested.Stage = "dispatch_requested"
+	requested.FrozenRequestSHA256 = strings.Repeat("77", 32)
+	dispatch := requested
+	dispatch.Stage = "dispatch_frozen"
+	if !nextDSGAPrewarmOperationFact(registered, requested) || !nextDSGAPrewarmOperationFact(requested, dispatch) ||
+		nextDSGAPrewarmOperationFact(registered, dispatch) {
+		t.Fatal("Worker did not require an immutable request digest before Owner authorization")
+	}
+	checkpoint := dsgapi.PrewarmCheckpoint{ProtocolVersion: 1, Incarnation: fact.Intent.Incarnation, Intent: intent,
+		Phase: dsgapi.PrewarmProviderDispatchPending, ProviderPlanSHA256: compute.OperationDigest, ProviderRequestSHA256: requested.FrozenRequestSHA256}
+	if !matchDSGAPrewarmDispatchCheckpoint(requested, &checkpoint) {
+		t.Fatal("original Owner's exact dispatch authorization was rejected")
+	}
+	checkpoint.ProviderRequestSHA256 = strings.Repeat("99", 32)
+	if matchDSGAPrewarmDispatchCheckpoint(requested, &checkpoint) {
+		t.Fatal("Owner checkpoint for a revised request was accepted")
+	}
+}
+
+func TestDSGAPrewarmWorkerRejectsReplacementProviderAtRegistration(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	digest := sha256.Sum256(key.Public().(ed25519.PublicKey))
+	stream := dsgaPrewarmWorkerEndpoint{Host: "pageserver.compute.svc.site.internal", Port: 5440}
+	shard := dsgaPrewarmWorkerShard{NodeID: 1, ServiceUID: "original-pageserver-service", WorkerKeySHA: hex.EncodeToString(digest[:]), Endpoint: stream}
+	site := dsgaPrewarmProviderSite{ServiceUID: shard.ServiceUID}
+	provider := dsgaManagedPrewarmProvider{workerKey: key, pageStreamHost: stream.Host, pageStreamPort: stream.Port}
+	if !matchesOriginalDSGAPrewarmProvider(shard, site, &provider) {
+		t.Fatal("original Service, PageStream connection and issuer were rejected")
+	}
+	otherSite := site
+	otherSite.ServiceUID = "replacement-service"
+	if matchesOriginalDSGAPrewarmProvider(shard, otherSite, &provider) {
+		t.Fatal("a replacement Service UID was admitted")
+	}
+	otherPort := provider
+	otherPort.pageStreamPort++
+	if matchesOriginalDSGAPrewarmProvider(shard, site, &otherPort) {
+		t.Fatal("a replacement PageStream destination was admitted")
+	}
+	replacementSeed := make([]byte, ed25519.SeedSize)
+	replacementSeed[0] = 1
+	provider.workerKey = ed25519.NewKeyFromSeed(replacementSeed)
+	if matchesOriginalDSGAPrewarmProvider(shard, site, &provider) {
+		t.Fatal("a replacement worker issuer was admitted")
 	}
 }
