@@ -12,6 +12,37 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
 )
 
+func TestCompactTaskBoundCatalogBothPGVersions(t *testing.T) {
+	for _, major := range []uint32{17, 18} {
+		_, plan := compactVMFixture(t, major)
+		ref, err := resourceguard.LookupPhysicalKernelBuild(resourceguard.CompactFixedV2PhysicalKernelProfileID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixed := plan.VM.CompactBoot
+		fixed.ProtocolVersion, fixed.KernelSHA256 = 2, ref.KernelArtifactSHA256
+		fixed.PIDHardLimit, fixed.ConcurrentTaskLimit = 4096, 300
+		plan.VM.ResourceLimits.PidsMaxTasks = 128
+		if err := plan.VM.validateCompactProfile(); err != nil {
+			t.Fatalf("PG%d qualified source: %v", major, err)
+		}
+		plan.VM.ResourceLimits.PidsMaxTasks = 301
+		if plan.VM.validateCompactProfile() == nil {
+			t.Fatal("PG entitlement exceeds physical task ceiling")
+		}
+		plan.VM.ResourceLimits.PidsMaxTasks = 128
+		plan.VM.ProtocolVersion = 5
+		if plan.VM.validateCompactProfile() == nil {
+			t.Fatal("v2 boot with legacy CPU contract")
+		}
+		plan.VM.ProtocolVersion = 6
+		fixed.KernelSHA256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		if plan.VM.validateCompactProfile() == nil {
+			t.Fatal("unregistered kernel under v2 budget")
+		}
+	}
+}
+
 func compactVMFixture(t *testing.T, major uint32) (createPayload, dsgaCreationPlan) {
 	t.Helper()
 	p, plan := supplyFixture(t, major)
