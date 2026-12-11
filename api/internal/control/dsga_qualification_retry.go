@@ -2,9 +2,11 @@ package control
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
 	batch "k8s.io/api/batch/v1"
@@ -75,7 +77,32 @@ func dsgaQualificationStoppedWithoutImage(job *batch.Job, pod *core.Pod) bool {
 // A terminal Job alone does not prove the qualifier left no output. A publisher
 // may commit a protected claim and lose its reply. Preserve that identity for
 // reconciliation instead of starting another qualifier.
-func checkDSGAQualificationRetry(ctx context.Context, clients kubernetes.Interface, ns string, vmUID types.UID, job *batch.Job, nextJob string) (dsgaQualificationRetry, error) {
+// The pinned collector emits this stage before WriteCollection and before
+// entering the issuer. Bind the diagnostic to the single terminated execution.
+func dsgaQualificationStoppedBeforeGuestRootEvidence(job *batch.Job, pod *core.Pod, f qualificationFailureFact) bool {
+	if !dsgaQualificationJobFailed(job) || !singleFailedQualifierExecution(job) ||
+		f.JobUID != job.UID || f.PodUID != pod.UID || f.Stage != "collection_gather_guest_root" ||
+		(f.Evidence != "qualifier_termination" && f.Evidence != "qualifier_log") {
+		return false
+	}
+	if f.Reason != "unconfirmed" && f.Reason != "deadline" && f.Reason != "agent_owner_unavailable" {
+		return false
+	}
+	end := originalFailedQualifierPod(job, pod)
+	if end == nil || end.StartedAt.IsZero() || end.FinishedAt.IsZero() || end.FinishedAt.Before(&end.StartedAt) ||
+		pod.DeletionTimestamp != nil || pod.Status.ContainerStatuses[0].LastTerminationState != (core.ContainerState{}) {
+		return false
+	}
+	_, digest, ok := strings.Cut(job.Spec.Template.Spec.Containers[0].Image, "@sha256:")
+	raw, err := hex.DecodeString(digest)
+	if !ok || err != nil || len(raw) != 32 || strings.ToLower(digest) != digest {
+		return false
+	}
+	imageID := pod.Status.ContainerStatuses[0].ImageID
+	return imageID == "sha256:"+digest || strings.HasSuffix(imageID, "@sha256:"+digest)
+}
+
+func checkDSGAQualificationRetry(ctx context.Context, clients kubernetes.Interface, ns string, vmUID types.UID, job *batch.Job, nextJob string, failure qualificationFailureFact) (dsgaQualificationRetry, error) {
 	var retry dsgaQualificationRetry
 	pods, err := clients.CoreV1().Pods(job.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{"batch.kubernetes.io/controller-uid": string(job.UID)}.String(),
@@ -83,7 +110,8 @@ func checkDSGAQualificationRetry(ctx context.Context, clients kubernetes.Interfa
 	if err != nil {
 		return retry, err
 	}
-	if len(pods.Items) != 1 || !dsgaQualificationStoppedWithoutImage(job, &pods.Items[0]) {
+	if len(pods.Items) != 1 || (!dsgaQualificationStoppedWithoutImage(job, &pods.Items[0]) &&
+		!dsgaQualificationStoppedBeforeGuestRootEvidence(job, &pods.Items[0], failure)) {
 		return retry, errDSGAQualificationUnconfirmed
 	}
 	if err = verifyNoDSGAQualificationClaim(ctx, clients, ns, vmUID); err != nil {
@@ -197,7 +225,7 @@ func (b *dsgaCreationBinding) selectDSGAQualificationJob(ctx context.Context, cl
 			if result != nil {
 				return nil, nil, errDSGAQualificationUnconfirmed
 			}
-			retry, err := checkDSGAQualificationRetry(ctx, clients, vmNamespace, vmUID, actual, next.Name)
+			retry, err := checkDSGAQualificationRetry(ctx, clients, vmNamespace, vmUID, actual, next.Name, failure)
 			if err != nil {
 				return nil, nil, err
 			}

@@ -2,6 +2,7 @@ package control
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
@@ -83,15 +84,15 @@ func TestDSGAQualificationRetryPreservesPreviouslyPublishedClaim(t *testing.T) {
 		Labels:          map[string]string{budgetclaims.ClaimLabel: budgetclaims.QualificationKind},
 		OwnerReferences: []metav1.OwnerReference{{Name: "original-vm", UID: vmUID}},
 	}}
-	if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod, claim), ns, vmUID, job, next); !errors.Is(err, errDSGAQualificationUnconfirmed) {
+	if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod, claim), ns, vmUID, job, next, qualificationFailureFact{}); !errors.Is(err, errDSGAQualificationUnconfirmed) {
 		t.Fatalf("existing claim should prevent retry: %v", err)
 	}
 	claim.OwnerReferences[0].UID = "unrelated-vm"
-	got, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod, claim), ns, vmUID, job, next)
+	got, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod, claim), ns, vmUID, job, next, qualificationFailureFact{})
 	if err != nil || got != (dsgaQualificationRetry{JobUID: job.UID, PodUID: pod.UID, VMUID: vmUID, NextJob: next}) {
 		t.Fatalf("unrelated claim should allow scoped retry: %#v, %v", got, err)
 	}
-	if _, err = checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(), ns, vmUID, job, next); !errors.Is(err, errDSGAQualificationUnconfirmed) {
+	if _, err = checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(), ns, vmUID, job, next, qualificationFailureFact{}); !errors.Is(err, errDSGAQualificationUnconfirmed) {
 		t.Fatalf("missing original Pod should prevent retry: %v", err)
 	}
 }
@@ -143,5 +144,64 @@ func TestDSGAQualificationRetryRequiresPodDeadlineWithNoExecution(t *testing.T) 
 	pod.Status.ContainerStatuses[0].ContainerID = "containerd://started"
 	if dsgaQualificationStoppedWithoutImage(job, pod) {
 		t.Fatal("a prior runtime allocation is not no-execution proof")
+	}
+}
+
+func TestDSGAQualificationRetryUsesExactGuestRootPrepublicationFailure(t *testing.T) {
+	job, pod := stoppedQualificationFixture()
+	const ns, vm, next = "neon", "original-vm-uid", "original-job-r1"
+	zero := int32(0)
+	job.Spec.BackoffLimit = &zero
+	job.Status.Conditions[0].Reason = batch.JobReasonBackoffLimitExceeded
+	digest := strings.Repeat("a", 64)
+	image := "registry.invalid/qualifier@sha256:" + digest
+	job.Spec.Template.Spec.Containers[0].Image = image
+	pod.Spec.Containers[0].Image = image
+	pod.Spec.RestartPolicy = core.RestartPolicyNever
+	pod.DeletionTimestamp = nil
+	state := &pod.Status.ContainerStatuses[0]
+	state.ContainerID = "containerd://original"
+	state.ImageID = image
+	state.State.Terminated = &core.ContainerStateTerminated{
+		ContainerID: state.ContainerID, ExitCode: 1, StartedAt: metav1.Now(), FinishedAt: metav1.Now(),
+	}
+	fact := qualificationFailureFact{JobUID: job.UID, PodUID: pod.UID,
+		qualificationFailureView: qualificationFailureView{"collection_gather_guest_root", "unconfirmed", "qualifier_log"}}
+	got, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod), ns, vm, job, next, fact)
+	if err != nil || got != (dsgaQualificationRetry{JobUID: job.UID, PodUID: pod.UID, VMUID: vm, NextJob: next}) {
+		t.Fatalf("original pre-publication failure rejected: %+v %v", got, err)
+	}
+	cases := map[string]func(*batch.Job, *core.Pod, *qualificationFailureFact){
+		"uncertain publication": func(_ *batch.Job, _ *core.Pod, f *qualificationFailureFact) {
+			f.Stage = "publication_unconfirmed"
+		},
+		"forbidden read": func(_ *batch.Job, _ *core.Pod, f *qualificationFailureFact) {
+			f.Reason = "forbidden"
+		},
+		"ambiguous execution": func(j *batch.Job, _ *core.Pod, _ *qualificationFailureFact) { j.Status.Failed++ },
+		"replacement pod":     func(_ *batch.Job, p *core.Pod, _ *qualificationFailureFact) { p.UID = "other-pod" },
+		"unverified image": func(_ *batch.Job, p *core.Pod, _ *qualificationFailureFact) {
+			p.Status.ContainerStatuses[0].ImageID = "sha256:" + strings.Repeat("b", 64)
+		},
+		"missing terminal fact": func(_ *batch.Job, p *core.Pod, _ *qualificationFailureFact) {
+			p.Status.ContainerStatuses[0].State.Terminated.FinishedAt = metav1.Time{}
+		},
+	}
+	for name, alter := range cases {
+		t.Run(name, func(t *testing.T) {
+			j, p, f := job.DeepCopy(), pod.DeepCopy(), fact
+			alter(j, p, &f)
+			if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(p), ns, vm, j, next, f); !errors.Is(err, errDSGAQualificationUnconfirmed) {
+				t.Fatalf("unconfirmed recovery admitted: %v", err)
+			}
+		})
+	}
+	claim := &core.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "original-claim", Namespace: ns,
+		Labels:          map[string]string{budgetclaims.ClaimLabel: budgetclaims.QualificationKind},
+		OwnerReferences: []metav1.OwnerReference{{Name: "original-vm", UID: vm}},
+	}}
+	if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod, claim), ns, vm, job, next, fact); !errors.Is(err, errDSGAQualificationUnconfirmed) {
+		t.Fatalf("a recorded claim must retain the original publication responsibility: %v", err)
 	}
 }
