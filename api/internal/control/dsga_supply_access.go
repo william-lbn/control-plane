@@ -54,14 +54,17 @@ func dsgaSupplyAccess(vm *vmv1.VirtualMachine, p dsgaCreationPlan) []any {
 	binding.Kind = "RoleBinding"
 	// ClusterRole由Helm按本站点节点池授予读取范围；租户输入不能扩大该角色。
 	cluster := &rbac.ClusterRoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: rbac.SchemeGroupVersion.String(), Kind: "ClusterRoleBinding"}, ObjectMeta: metadata(vm.Namespace+"-"+account, ""), RoleRef: rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "ClusterRole", Name: s.NodeReadClusterRole}, Subjects: subject}
-	out := []any{sa, role, binding, cluster}
-	for i, l := range s.HostLeases {
-		// 十个及以上节点必须使用十进制序号；单字符加法会生成':'等非法名称。
-		// 0..9名称保持原字节，既有三节点实例的授权与恢复身份不变。
-		name := vm.Namespace + "-" + account + "-host-" + strconv.Itoa(i)
-		hr := &rbac.Role{TypeMeta: role.TypeMeta, ObjectMeta: metadata(name, l.Namespace), Rules: []rbac.PolicyRule{{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{l.Name}, Verbs: []string{"get"}}}}
-		hb := &rbac.RoleBinding{TypeMeta: binding.TypeMeta, ObjectMeta: metadata(name, l.Namespace), RoleRef: rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "Role", Name: name}, Subjects: subject}
-		out = append(out, hr, hb)
+	out := []any{sa, role, binding}
+	if s.FixedRunnerAccess == nil {
+		out = append(out, cluster)
+		for i, l := range s.HostLeases {
+			// 十个及以上节点必须使用十进制序号；单字符加法会生成':'等非法名称。
+			// 0..9名称保持原字节，既有三节点实例的授权与恢复身份不变。
+			name := vm.Namespace + "-" + account + "-host-" + strconv.Itoa(i)
+			hr := &rbac.Role{TypeMeta: role.TypeMeta, ObjectMeta: metadata(name, l.Namespace), Rules: []rbac.PolicyRule{{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{l.Name}, Verbs: []string{"get"}}}}
+			hb := &rbac.RoleBinding{TypeMeta: binding.TypeMeta, ObjectMeta: metadata(name, l.Namespace), RoleRef: rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "Role", Name: name}, Subjects: subject}
+			out = append(out, hr, hb)
+		}
 	}
 	// 独立Qualifier身份只获该VM的读取和原资格CM发布权限；不获VM/Node/PG写权限。
 	qr := role.DeepCopy()
@@ -144,6 +147,9 @@ func (k *kubeClient) ensureDSGASupplyAccess(ctx context.Context, vm *vmv1.Virtua
 				return errDSGACreationIdentity
 			}
 		}
+	}
+	if s := p.VM.supply(); s != nil && s.FixedRunnerAccess != nil {
+		return k.ensureFixedRunnerAccess(ctx, vm, p)
 	}
 	return nil
 }

@@ -16,6 +16,7 @@ import (
 // v2发行冻结供应所需的可信部署输入。这里没有资格事实、JWT或客户可指定的命令。
 // Collector/Issuer仍从原节点/Root独立取证；Owner仍是唯一内存执行者。
 type dsgaSupplyProfile struct {
+	FixedRunnerAccess *dsgaFixedRunnerAccess `json:"fixed_runner_access,omitempty"`
 	// Version 1 is published only with a Runner/Owner release supporting
 	// qualification of the selected birth geometry, including one target.
 	CacheAllocation           *dsgaCacheAllocationProfile           `json:"cache_allocation,omitempty"`
@@ -68,6 +69,9 @@ func (p *dsgaSupplyProfile) validate() error {
 		return errDSGACreationPlan
 	}
 	seen := map[dsgaSupplyLease]bool{}
+	if p.FixedRunnerAccess != nil && !p.FixedRunnerAccess.valid(p) {
+		return errDSGACreationPlan
+	}
 	for _, l := range p.HostLeases {
 		if !dsgaPlanNamespace.MatchString(l.Namespace) || dsgapi.ValidateID(l.Name, "host lease") != nil || seen[l] {
 			return errDSGACreationPlan
@@ -97,6 +101,10 @@ func (p *dsgaSupplyProfile) clone() *dsgaSupplyProfile {
 		return nil
 	}
 	v := *p
+	if p.FixedRunnerAccess != nil {
+		fixed := *p.FixedRunnerAccess
+		v.FixedRunnerAccess = &fixed
+	}
 	v.HugePoolCeiling = slices.Clone(p.HugePoolCeiling)
 	v.HostLeases = slices.Clone(p.HostLeases)
 	v.Targets = slices.Clone(p.Targets)
@@ -131,6 +139,21 @@ func (p dsgaCreationPlan) validateSupply(input createPayload) error {
 	// 真实Node/Lease UID与资格仍由后续原生供应路径逐个验证。
 	if s.validate() != nil || s.PlatformNamespace == p.Namespace || p.VM.Placement == nil || len(s.HostLeases) != len(p.VM.Placement.AllowedNodeNames) {
 		return errDSGACreationPlan
+	}
+	if fixed := s.FixedRunnerAccess; fixed != nil {
+		if p.Namespace != fixed.VMNamespace {
+			return errDSGACreationPlan
+		}
+		expected := make(map[string]bool, len(p.VM.Placement.AllowedNodeNames))
+		for _, node := range p.VM.Placement.AllowedNodeNames {
+			expected["neon-dsga-host-"+node] = true
+		}
+		for _, lease := range s.HostLeases {
+			if !expected[lease.Name] {
+				return errDSGACreationPlan
+			}
+			delete(expected, lease.Name)
+		}
 	}
 	low, high := dsgapi.Uint64(input.MinMem)*(1<<20), dsgapi.Uint64(input.MaxMem)*(1<<20)
 	if s.Targets[0].VMMemoryBytes != low || s.Targets[len(s.Targets)-1].VMMemoryBytes != high {
@@ -170,7 +193,7 @@ func (p dsgaCreationPlan) validateSupply(input createPayload) error {
 func dsgaRunnerAccount(name string) string { return name + "-runner" }
 
 func (p dsgaCreationPlan) runnerAccount(name string) string {
-	if p.ResumeGeneration {
+	if p.ResumeGeneration || (p.VM.supply() != nil && p.VM.supply().FixedRunnerAccess != nil) {
 		// Cluster and cross-namespace grants cannot have a VM owner reference.
 		// A new ServiceAccount must never activate grants left by a prior VM.
 		return dsgaRunnerAccount(name) + "-" + p.Incarnation
