@@ -380,6 +380,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.Handle("PATCH /api/v1/projects/{project}/endpoints/{endpoint}/lifecycle", s.auth(http.HandlerFunc(s.endpointLifecycle), true))
 	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/suspend", s.auth(http.HandlerFunc(s.suspendEndpoint), true))
 	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/resume", s.auth(http.HandlerFunc(s.resumeDSGAEndpoint), true))
+	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/resume/{operation}/prewarm", s.auth(http.HandlerFunc(s.manualDSGAPrewarm), true))
+	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/resume/{operation}/prewarm/cancel", s.auth(http.HandlerFunc(s.cancelManualDSGAPrewarm), true))
 	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/resume/{operation}/retire", s.auth(http.HandlerFunc(s.retireFailedDSGAResume), true))
 	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/query", s.auth(http.HandlerFunc(s.querySQL), true))
 	mux.Handle("POST /api/v1/projects/{project}/endpoints/{endpoint}/query-script", s.auth(http.HandlerFunc(s.querySQLScript), true))

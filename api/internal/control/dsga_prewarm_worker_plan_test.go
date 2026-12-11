@@ -89,6 +89,42 @@ func TestDSGAPrewarmWorkerPlanReplaysExactAuthorizedRequest(t *testing.T) {
 	if _, _, err := resumed.scopedStart(sources, now.Add(time.Hour)); err == nil {
 		t.Fatal("expired prewarm credentials were minted again")
 	}
+	t.Run("original Compute and all providers have drained", func(t *testing.T) {
+		checkpoint := dsgapi.PrewarmCheckpoint{
+			ProtocolVersion: 1, Incarnation: "12121212121212121212121212121212", Intent: intent, Phase: "local_exited",
+			ProviderPlanSHA256: authorization.PlanSHA256, ProviderRequestSHA256: authorization.RequestSHA256,
+		}
+		computeReceipt := dsgapi.PrewarmReceipt{
+			ProtocolVersion: 1, Scope: "compute_local_prewarm_task", ReleaseAuthorized: &allowed,
+			Origin: intent.Origin, Key: intent.Key, State: "local_exited",
+		}
+		drained := append([]dsgaPrewarmWorkerSource(nil), sources...)
+		drained[0].Receipt.Phase, drained[1].Receipt.Phase = "completed", "cancelled"
+		completed, err := resumed.drain(checkpoint, authorization.RequestSHA256, computeReceipt, drained)
+		if err != nil || completed.OperationDigest != compute.OperationDigest || len(completed.Shards) != 2 {
+			t.Fatalf("original distributed drain was unconfirmed: %v", err)
+		}
+		if _, err := resumed.drain(checkpoint, authorization.RequestSHA256, computeReceipt, sources); err == nil {
+			t.Fatal("local exit released a Pageserver with open I/O")
+		}
+		if _, err := resumed.drain(checkpoint, authorization.RequestSHA256, computeReceipt, drained[:1]); err == nil {
+			t.Fatal("one missing shard was accepted")
+		}
+		drained[1].ServiceUID += "-replaced"
+		if _, err := resumed.drain(checkpoint, authorization.RequestSHA256, computeReceipt, drained); err == nil {
+			t.Fatal("terminal response from a replacement Service was accepted")
+		}
+		drained[1].ServiceUID = sources[1].ServiceUID
+		drained[0].Receipt.LayerDownloadsStarted = 1
+		if _, err := resumed.drain(checkpoint, authorization.RequestSHA256, computeReceipt, drained); err == nil {
+			t.Fatal("terminal phase hid an unconfirmed layer download")
+		}
+		drained[0].Receipt.LayerDownloadsInitialized = 1
+		computeReceipt.State = "unknown"
+		if _, err := resumed.drain(checkpoint, authorization.RequestSHA256, computeReceipt, drained); err == nil {
+			t.Fatal("provider closure released a Compute with unknown exit")
+		}
+	})
 	resumed.Shards[0].Grant.MaxRequests++
 	resumed.Shards[0].Grant.Binding.TaskID = resumed.Shards[0].Grant.taskID()
 	if _, _, err := resumed.scopedStart(sources, now); err == nil {
