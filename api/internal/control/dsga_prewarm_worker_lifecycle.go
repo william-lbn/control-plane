@@ -17,6 +17,7 @@ type dsgaPrewarmWorkerOwnership struct {
 	binding  journal.Binding
 	snapshot *journal.Snapshot
 	client   vmclient.VirtualMachineInterface
+	leaseUID string
 }
 
 func (s *server) readDSGAPrewarmWorkerOwner(ctx context.Context, fact dsgaPrewarmOperationFact) (dsgaPrewarmWorkerOwnership, error) {
@@ -62,7 +63,7 @@ func (s *server) readDSGAPrewarmWorkerOwner(ctx context.Context, fact dsgaPrewar
 	if fact.OriginalKey != nil && fact.OriginalKey.Instance != *state.PGInstance {
 		return empty, errDSGAPrewarmOperationChanged
 	}
-	return dsgaPrewarmWorkerOwnership{binding: binding, snapshot: snapshot, client: client}, nil
+	return dsgaPrewarmWorkerOwnership{binding: binding, snapshot: snapshot, client: client, leaseUID: string(lease.UID)}, nil
 }
 
 // Select one PG boot on this original resumed endpoint. A separate operation

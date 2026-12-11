@@ -23,6 +23,20 @@ func (p dsgaPrewarmWorkerPlan) drain(
 		compute.State != "local_exited" || len(providers) != len(p.Shards) {
 		return zero, errDSGAPrewarmProvider
 	}
+	exact, err := p.confirmProviderDrain(providers)
+	if err != nil {
+		return zero, err
+	}
+	computeRelease := *compute.ReleaseAuthorized
+	compute.ReleaseAuthorized = &computeRelease
+	return dsgaPrewarmDrain{OperationDigest: p.Compute.OperationDigest,
+		RequestSHA256: originalRequest, Compute: compute, Shards: exact}, nil
+}
+
+func (p dsgaPrewarmWorkerPlan) confirmProviderDrain(providers []dsgaPrewarmWorkerSource) ([]dsgaPrewarmProviderReceipt, error) {
+	if p.validate() != nil || len(providers) != len(p.Shards) {
+		return nil, errDSGAPrewarmProvider
+	}
 	exact := make([]dsgaPrewarmProviderReceipt, len(providers))
 	for index, source := range providers {
 		shard := p.Shards[index]
@@ -30,14 +44,11 @@ func (p dsgaPrewarmWorkerPlan) drain(
 		if source.Provider == nil || source.ServiceUID != shard.ServiceUID || source.Provider.pageStreamHost != shard.Endpoint.Host ||
 			source.Provider.pageStreamPort != shard.Endpoint.Port || provider.validate(shard.Grant) != nil ||
 			provider.Phase != "completed" && provider.Phase != "cancelled" {
-			return zero, errDSGAPrewarmProvider
+			return nil, errDSGAPrewarmProvider
 		}
 		hostRelease := *provider.HostReleaseAuthorized
 		provider.HostReleaseAuthorized = &hostRelease
 		exact[index] = provider
 	}
-	computeRelease := *compute.ReleaseAuthorized
-	compute.ReleaseAuthorized = &computeRelease
-	return dsgaPrewarmDrain{OperationDigest: p.Compute.OperationDigest,
-		RequestSHA256: originalRequest, Compute: compute, Shards: exact}, nil
+	return exact, nil
 }

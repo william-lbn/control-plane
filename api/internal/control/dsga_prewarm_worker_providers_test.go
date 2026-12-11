@@ -96,6 +96,40 @@ func TestDSGAPrewarmWorkerFreezesOriginalProviderPlanBeforeRegistration(t *testi
 	if nextDSGAPrewarmOperationFact(dispatch, post) {
 		t.Fatal("receipt from a replacement PostgreSQL boot moved the original operation")
 	}
+	native.Key.Instance.PGBootID--
+	t.Run("authenticated original Owner and all providers must drain", func(t *testing.T) {
+		stopping := post
+		stopping.Stage = "stopping"
+		closed := stopping
+		closed.Stage = "providers_drained"
+		closed.ProviderDrainSHA256 = strings.Repeat("77", 32)
+		if nextDSGAPrewarmOperationFact(stopping, closed) {
+			t.Fatal("provider claims were accepted without the qualified original Compute exit")
+		}
+		observed := stopping
+		checkpoint.ProviderRequestSHA256 = requested.FrozenRequestSHA256
+		checkpoint.Phase = "local_exited"
+		observed.ComputeExit = &dsgaPrewarmComputeExit{LeaseUID: "original-owner-lease", OwnerEpoch: 4,
+			JournalSequence: 9, Checkpoint: checkpoint}
+		if !nextDSGAPrewarmOperationFact(stopping, observed) {
+			t.Fatal("original Compute exit observed by its successor Owner was rejected")
+		}
+		closed = observed
+		closed.Stage = "providers_drained"
+		for _, shard := range plan.Shards {
+			closed.ProviderDrain = append(closed.ProviderDrain, dsgaPrewarmProviderReceipt{dsgaPrewarmProviderLocator: shard.Grant.dsgaPrewarmProviderLocator,
+				ProtocolVersion: 1, Scope: "pageserver_prewarm_io", Phase: "completed", HostReleaseAuthorized: &noRelease})
+		}
+		closed.ProviderDrainSHA256 = prewarmProviderDrainDigest(*closed.ComputeExit, closed.ProviderDrain)
+		if !nextDSGAPrewarmOperationFact(observed, closed) {
+			t.Fatal("full original provider drain and exit did not advance the observation")
+		}
+		closed.ProviderDrain[1].LayerDownloadsStarted = 1
+		closed.ProviderDrainSHA256 = prewarmProviderDrainDigest(*closed.ComputeExit, closed.ProviderDrain)
+		if nextDSGAPrewarmOperationFact(observed, closed) {
+			t.Fatal("a digest of outstanding original I/O falsely proved release")
+		}
+	})
 }
 
 func TestDSGAPrewarmWorkerRejectsReplacementProviderAtRegistration(t *testing.T) {

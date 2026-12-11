@@ -35,15 +35,17 @@ func (i dsgaPrewarmOperationIntent) validate() bool {
 }
 
 type dsgaPrewarmOperationFact struct {
-	Intent              dsgaPrewarmOperationIntent `json:"intent"`
-	BranchID            string                     `json:"branch_id,omitempty"`
-	Stage               string                     `json:"stage"`
-	OriginalKey         *dsgapi.Key                `json:"original_key,omitempty"`
-	OriginalOrigin      string                     `json:"original_origin,omitempty"`
-	ProviderPlan        *dsgaPrewarmWorkerPlan     `json:"provider_plan,omitempty"`
-	FrozenRequestSHA256 string                     `json:"frozen_request_sha256,omitempty"`
-	StartReceipt        *dsgapi.PrewarmReceipt     `json:"start_receipt,omitempty"`
-	ProviderDrainSHA256 string                     `json:"provider_drain_sha256,omitempty"`
+	Intent              dsgaPrewarmOperationIntent   `json:"intent"`
+	BranchID            string                       `json:"branch_id,omitempty"`
+	Stage               string                       `json:"stage"`
+	OriginalKey         *dsgapi.Key                  `json:"original_key,omitempty"`
+	OriginalOrigin      string                       `json:"original_origin,omitempty"`
+	ProviderPlan        *dsgaPrewarmWorkerPlan       `json:"provider_plan,omitempty"`
+	FrozenRequestSHA256 string                       `json:"frozen_request_sha256,omitempty"`
+	StartReceipt        *dsgapi.PrewarmReceipt       `json:"start_receipt,omitempty"`
+	ComputeExit         *dsgaPrewarmComputeExit      `json:"compute_exit,omitempty"`
+	ProviderDrain       []dsgaPrewarmProviderReceipt `json:"provider_drain,omitempty"`
+	ProviderDrainSHA256 string                       `json:"provider_drain_sha256,omitempty"`
 }
 
 func (f dsgaPrewarmOperationFact) validate() bool {
@@ -51,6 +53,10 @@ func (f dsgaPrewarmOperationFact) validate() bool {
 		return false
 	}
 	if f.StartReceipt != nil && (f.ProviderPlan == nil || f.StartReceipt.Validate(f.ProviderPlan.Intent) != nil || f.StartReceipt.State == "unknown") {
+		return false
+	}
+	if f.ComputeExit != nil && (f.Stage != "stopping" && f.Stage != "providers_drained" || !f.ComputeExit.matches(f)) ||
+		len(f.ProviderDrain) != 0 && f.Stage != "providers_drained" {
 		return false
 	}
 	if f.Stage == "queued" {
@@ -86,7 +92,7 @@ func (f dsgaPrewarmOperationFact) validate() bool {
 	case "stopping":
 		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && f.ProviderDrainSHA256 == ""
 	case "providers_drained":
-		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && canonicalPrewarmDigest(f.ProviderDrainSHA256)
+		return canonicalPrewarmDigest(f.FrozenRequestSHA256) && f.ComputeExit != nil && f.matchesProviderDrain()
 	default:
 		return false
 	}
@@ -97,7 +103,8 @@ func nextDSGAPrewarmOperationFact(old, next dsgaPrewarmOperationFact) bool {
 		old.OriginalKey != nil && (next.OriginalKey == nil || *old.OriginalKey != *next.OriginalKey) ||
 		old.OriginalOrigin != "" && old.OriginalOrigin != next.OriginalOrigin ||
 		old.FrozenRequestSHA256 != "" && old.FrozenRequestSHA256 != next.FrozenRequestSHA256 ||
-		old.StartReceipt != nil && (next.StartReceipt == nil || old.StartReceipt.State != next.StartReceipt.State) {
+		old.StartReceipt != nil && (next.StartReceipt == nil || old.StartReceipt.State != next.StartReceipt.State) ||
+		old.ComputeExit != nil && (next.ComputeExit == nil || *old.ComputeExit != *next.ComputeExit) {
 		return false
 	}
 	if old.ProviderPlan != nil {
@@ -112,6 +119,9 @@ func nextDSGAPrewarmOperationFact(old, next dsgaPrewarmOperationFact) bool {
 	}
 	if old.Stage == "dispatch_frozen" {
 		return next.Stage == "watching" || next.Stage == "stopping" && next.StartReceipt == nil
+	}
+	if old.Stage == "stopping" && next.Stage == "stopping" {
+		return old.ComputeExit == nil && next.ComputeExit != nil
 	}
 	following := map[string]string{
 		"queued": "owner_selected", "owner_selected": "provider_planning", "provider_planning": "provider_planned",
