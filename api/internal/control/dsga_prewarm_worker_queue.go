@@ -8,9 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Scan only recently published original resumes. The same immutable Resume
-// operation always produces the same candidate ID, including after a Worker
-// restart or concurrent insertion. A duplicate is never made runnable again.
+// Queue one explicitly authorized original Resume.
 const queueDSGAPrewarmResumeSQL = `WITH candidates AS (
  SELECT r.id AS resume_id,r.project_id,r.resource_id,r.request_id,e.branch_id,b.vm_uid,b.config_uid,
  r.payload->'dsga_creation'->>'incarnation' AS incarnation,r.finished_at,
@@ -20,7 +18,7 @@ const queueDSGAPrewarmResumeSQL = `WITH candidates AS (
  JOIN branches br ON br.id=e.branch_id AND br.project_id=e.project_id
  JOIN projects p ON p.id=e.project_id
  WHERE r.action=$1 AND r.resource_type='endpoint' AND r.state='succeeded'
- AND r.finished_at>=clock_timestamp()-($3::integer * interval '1 second')
+ AND r.finished_at IS NOT NULL AND b.incarnation=r.payload->'dsga_creation'->>'incarnation' AND r.id=$3 AND r.project_id=$4 AND r.resource_id=$5
  AND e.state='active' AND e.endpoint_type='read_write' AND e.deleted_at IS NULL
  AND br.state='ready' AND br.deleted_at IS NULL AND br.expires_at IS NULL
  AND p.state='ready' AND p.source='managed' AND p.deleted_at IS NULL
@@ -28,20 +26,11 @@ const queueDSGAPrewarmResumeSQL = `WITH candidates AS (
  AND r.payload->'dsga_creation'->>'incarnation'~'^[0-9a-f]{32}$'
  )
  INSERT INTO operations(id,project_id,resource_type,resource_id,action,state,actor_id,request_id,payload)
- SELECT c.id,c.project_id,'endpoint_prewarm',c.resource_id,$2,'retry_wait','system',c.request_id,
- jsonb_build_object('stage','queued','branch_id',c.branch_id,'intent',jsonb_build_object(
+ SELECT c.id,c.project_id,'endpoint_prewarm',c.resource_id,$2,'retry_wait',$6,$7,
+ jsonb_build_object('manual_authorization',true,'stage','queued','branch_id',c.branch_id,'intent',jsonb_build_object(
   'protocol_version',1,'operation_id',c.id,'project_id',c.project_id,'endpoint_id',c.resource_id,
   'runtime_operation_id',c.resume_id,'vm_uid',c.vm_uid,'config_uid',c.config_uid,'incarnation',c.incarnation))
- FROM candidates c WHERE NOT EXISTS(SELECT 1 FROM operations old WHERE old.id=c.id)
- ORDER BY c.finished_at,c.id LIMIT 1 ON CONFLICT(id) DO NOTHING`
-
-func (s *server) queueDSGAPrewarmResume(ctx context.Context, windowSeconds uint32) error {
-	if windowSeconds == 0 || windowSeconds > 600 {
-		return errDSGAPrewarmOperationChanged
-	}
-	_, err := s.db.Exec(ctx, queueDSGAPrewarmResumeSQL, dsgaResumeAction, dsgaPrewarmOperationAction, windowSeconds)
-	return err
-}
+ FROM candidates c ON CONFLICT(id) DO NOTHING`
 
 // The ordinary Worker ignores retry_wait. This optional lane keeps that
 // state while claimed so a rolling deployment or rollback cannot dispatch
@@ -49,6 +38,7 @@ func (s *server) queueDSGAPrewarmResume(ctx context.Context, windowSeconds uint3
 const claimDSGAPrewarmOperationSQL = `WITH original AS (
  SELECT id FROM operations
  WHERE action=$1 AND resource_type='endpoint_prewarm' AND state='retry_wait'
+ AND payload->'manual_authorization'='true'::jsonb AND actor_id<>'system'
  AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
  ORDER BY COALESCE(lease_expires_at,created_at),created_at,id
  FOR UPDATE SKIP LOCKED LIMIT 1

@@ -35,6 +35,9 @@ func (i dsgaPrewarmOperationIntent) validate() bool {
 }
 
 type dsgaPrewarmOperationFact struct {
+	ManualAuthorization bool                         `json:"manual_authorization,omitempty"`
+	CancelRequested     bool                         `json:"cancel_requested,omitempty"`
+	BackingSHA256       string                       `json:"backing_sha256,omitempty"`
 	Intent              dsgaPrewarmOperationIntent   `json:"intent"`
 	BranchID            string                       `json:"branch_id,omitempty"`
 	Stage               string                       `json:"stage"`
@@ -99,7 +102,7 @@ func (f dsgaPrewarmOperationFact) validate() bool {
 }
 
 func nextDSGAPrewarmOperationFact(old, next dsgaPrewarmOperationFact) bool {
-	if !old.validate() || !next.validate() || old.Intent != next.Intent || old.BranchID != next.BranchID ||
+	if old.ManualAuthorization != next.ManualAuthorization || old.CancelRequested != next.CancelRequested || old.BackingSHA256 != "" && old.BackingSHA256 != next.BackingSHA256 || !old.validate() || !next.validate() || old.Intent != next.Intent || old.BranchID != next.BranchID ||
 		old.OriginalKey != nil && (next.OriginalKey == nil || *old.OriginalKey != *next.OriginalKey) ||
 		old.OriginalOrigin != "" && old.OriginalOrigin != next.OriginalOrigin ||
 		old.FrozenRequestSHA256 != "" && old.FrozenRequestSHA256 != next.FrozenRequestSHA256 ||

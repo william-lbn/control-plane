@@ -103,6 +103,7 @@ func selectDSGAPrewarmOwnerFact(fact dsgaPrewarmOperationFact, state journal.Mod
 	}
 	next := fact
 	next.Stage = "owner_selected"
+	next.BackingSHA256 = prewarmBackingDigest(state)
 	next.OriginalKey = &dsgapi.Key{Instance: *state.PGInstance, IssuerEpoch: state.Owner.Epoch, Revision: 1, OperationID: id}
 	if !nextDSGAPrewarmOperationFact(fact, next) {
 		return empty, errDSGAPrewarmOperationChanged
