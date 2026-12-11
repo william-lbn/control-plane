@@ -12698,6 +12698,50 @@
         }
       }
     },
+    "/api/v1/projects/{project}/endpoints/{endpoint}/resume/{operation}/prewarm": {
+      "post": {
+        "operationId": "startManualResumePrewarm",
+        "tags": ["Compute"],
+        "summary": "Queue or replay prewarm for the original resumed Compute",
+        "description": "Requires project write access, explicit site enablement and a ready Worker.",
+        "parameters": [
+          {"$ref": "#/components/parameters/project"},
+          {"$ref": "#/components/parameters/endpoint"},
+          {"$ref": "#/components/parameters/operation"},
+          {"$ref": "#/components/parameters/csrf"}
+        ],
+        "security": [{"sessionCookie": []}, {"bearerToken": []}],
+        "responses": {
+          "202": {"description": "Original operation accepted or replayed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Accepted"}}}},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/projects/{project}/endpoints/{endpoint}/resume/{operation}/prewarm/cancel": {
+      "post": {
+        "operationId": "cancelManualResumePrewarm",
+        "tags": ["Compute"],
+        "summary": "Request cancellation of the original prewarm",
+        "description": "Retains the original operation and its responsibility until all required exits are confirmed.",
+        "parameters": [
+          {"$ref": "#/components/parameters/project"},
+          {"$ref": "#/components/parameters/endpoint"},
+          {"$ref": "#/components/parameters/operation"},
+          {"$ref": "#/components/parameters/csrf"}
+        ],
+        "security": [{"sessionCookie": []}, {"bearerToken": []}],
+        "responses": {
+          "202": {"description": "Original operation accepted or replayed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Accepted"}}}},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/v1/projects/{project}/endpoints/{endpoint}/resume/{operation}/retire": {
       "post": {
         "operationId": "retireFailedDSGAResume",

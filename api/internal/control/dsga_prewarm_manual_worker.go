@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/neondatabase/autoscaling/pkg/dsga/budgetclaims"
 	"github.com/neondatabase/autoscaling/pkg/dsga/journal"
 )
@@ -27,11 +28,41 @@ func prewarmBackingDigest(state journal.Model) string {
 	return hex.EncodeToString(d[:])
 }
 
-func (s *server) runManualDSGAPrewarmWorker(ctx context.Context) {
-	path := os.Getenv("NEON_DSGA_PREWARM_WORKER_POLICY_FILE")
-	if path == "" || s.kube == nil {
+// A live, policy-qualified Worker holds this shared database/schema lock on a
+// dedicated connection. Disconnecting withdraws readiness from every API pod.
+const manualPrewarmReadyLock int32 = 0x5057524d
+
+func (s *server) announceManualPrewarm(ctx context.Context) (*pgxpool.Conn, error) {
+	conn, err := s.db.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, err = conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1::integer,current_schema()::regnamespace::oid::integer)`, manualPrewarmReadyLock)
+	if err != nil {
+		closeManualPrewarmAnnouncement(conn)
+		return nil, err
+	}
+	return conn, nil
+}
+
+func closeManualPrewarmAnnouncement(conn *pgxpool.Conn) {
+	if conn == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn.Conn().Close(ctx)
+	conn.Release()
+}
+
+func (s *server) runManualDSGAPrewarmWorker(ctx context.Context) {
+	path := os.Getenv("NEON_DSGA_PREWARM_WORKER_POLICY_FILE")
+	if !manualPrewarmEnabled() || path == "" || s.kube == nil {
+		return
+	}
+	var ready *pgxpool.Conn
+	withdraw := func() { closeManualPrewarmAnnouncement(ready); ready = nil }
+	defer withdraw()
 	worker := newID("worker_")
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -42,13 +73,24 @@ func (s *server) runManualDSGAPrewarmWorker(ctx context.Context) {
 		case <-ticker.C:
 			settings, err := readDSGAPrewarmWorkerSettings(path, s.kube.namespace)
 			if err != nil {
+				withdraw()
 				s.logger.Warn("prewarm Worker policy unavailable")
 				continue
 			}
 			key, err := settings.ownerSigner()
 			if err != nil {
+				withdraw()
 				s.logger.Warn("prewarm Worker signer unavailable")
 				continue
+			}
+			if ready != nil && ready.Ping(ctx) != nil {
+				withdraw()
+			}
+			if ready == nil {
+				ready, err = s.announceManualPrewarm(ctx)
+				if err != nil {
+					continue
+				}
 			}
 			fact, err := s.claimDSGAPrewarmOperation(ctx, worker)
 			if errors.Is(err, pgx.ErrNoRows) {

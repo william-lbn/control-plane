@@ -53,6 +53,19 @@ func TestManualPrewarmOriginalResumeAdmissionAndCancellation(t *testing.T) {
 	if _, err := admit(f.ctx, "op_pw_resume", false); !errors.Is(err, errDSGACreationAuthority) {
 		t.Fatalf("missing credential: %v", err)
 	}
+	t.Setenv("NEON_DSGA_MANUAL_PREWARM_ENABLED", "")
+	if code := call(true); code != 503 {
+		t.Fatalf("disabled site accepted request: %d", code)
+	}
+	t.Setenv("NEON_DSGA_MANUAL_PREWARM_ENABLED", "true")
+	if code := call(true); code != 503 {
+		t.Fatalf("no live configured Worker: %d", code)
+	}
+	ready, err := f.s.announceManualPrewarm(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeManualPrewarmAnnouncement(ready)
 	if _, err := admit(ctx, "op_wrong", false); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("wrong Resume: %v", err)
 	}
@@ -71,6 +84,7 @@ func TestManualPrewarmOriginalResumeAdmissionAndCancellation(t *testing.T) {
 	if err != nil || !fact.ManualAuthorization || fact.Intent.Operation != id {
 		t.Fatalf("claim: %v %+v", err, fact)
 	}
+	t.Setenv("NEON_DSGA_MANUAL_PREWARM_ENABLED", "false")
 	if _, err = admit(ctx, "op_pw_resume", true); err != nil {
 		t.Fatal(err)
 	}

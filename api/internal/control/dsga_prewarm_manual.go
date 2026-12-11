@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 
 	"github.com/jackc/pgx/v5"
 )
+
+var errManualPrewarmUnavailable = errors.New("manual prewarm worker unavailable")
+
+func manualPrewarmEnabled() bool { return os.Getenv("NEON_DSGA_MANUAL_PREWARM_ENABLED") == "true" }
 
 func (s *server) manualDSGAPrewarm(w http.ResponseWriter, r *http.Request) {
 	s.handleManualDSGAPrewarm(w, r, false)
@@ -28,6 +33,8 @@ func (s *server) handleManualDSGAPrewarm(w http.ResponseWriter, r *http.Request,
 	switch {
 	case errors.Is(err, errDSGACreationAuthority):
 		fail(w, r, 403, "permission_denied", "Current project write access required")
+	case errors.Is(err, errManualPrewarmUnavailable):
+		fail(w, r, 503, "prewarm_unavailable", "Manual prewarm is unavailable at this site")
 	case errors.Is(err, pgx.ErrNoRows):
 		fail(w, r, 409, "operation_conflict", "No matching original Resume prewarm operation is available")
 	case err != nil:
@@ -57,6 +64,18 @@ func (s *server) authorizeManualDSGAPrewarm(ctx context.Context, project, endpoi
 		return "", err
 	}
 	if !cancel {
+		if !manualPrewarmEnabled() {
+			return "", errManualPrewarmUnavailable
+		}
+		var ready bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND granted AND mode='ShareLock'
+   AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database()) AND classid=$1::integer::oid AND objid=current_schema()::regnamespace::oid AND objsubid=2)`, manualPrewarmReadyLock).Scan(&ready)
+		if err != nil {
+			return "", err
+		}
+		if !ready {
+			return "", errManualPrewarmUnavailable
+		}
 		if err = lockDSGAProjectParents(ctx, tx, createPayload{ProjectID: project, EndpointID: endpoint, BranchID: branch}); err != nil {
 			return "", err
 		}
