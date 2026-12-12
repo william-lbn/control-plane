@@ -171,6 +171,20 @@ func TestDSGAQualificationRetryUsesExactGuestRootPrepublicationFailure(t *testin
 	if err != nil || got != (dsgaQualificationRetry{JobUID: job.UID, PodUID: pod.UID, VMUID: vm, NextJob: next}) {
 		t.Fatalf("original pre-publication failure rejected: %+v %v", got, err)
 	}
+	for _, reason := range []string{"root_discovery_owner_unavailable", "root_resource_busy", "root_resource_service_unavailable"} {
+		nextFact := fact
+		nextFact.Reason = reason
+		if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod), ns, vm, job, next, nextFact); err != nil {
+			t.Errorf("transient %s: %v", reason, err)
+		}
+	}
+	for _, reason := range []string{"root_discovery_wire", "root_resource_schema", "root_resource_owner_mismatch", "root_discovery_socket_identity", "root_resource_http_status"} {
+		nextFact := fact
+		nextFact.Reason = reason
+		if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod), ns, vm, job, next, nextFact); !errors.Is(err, errDSGAQualificationUnconfirmed) {
+			t.Errorf("nontransient %s accepted", reason)
+		}
+	}
 	cases := map[string]func(*batch.Job, *core.Pod, *qualificationFailureFact){
 		"uncertain publication": func(_ *batch.Job, _ *core.Pod, f *qualificationFailureFact) {
 			f.Stage = "publication_unconfirmed"

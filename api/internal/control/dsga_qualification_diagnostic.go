@@ -48,7 +48,22 @@ func qualifierDiagnosticStage(stage string) bool {
 		"collection_capture_drift", "collection_final_guest", "collection_final_guest_drift",
 		"collection_gather_original_vm", "collection_gather_guest_root", "collection_gather_runtime_secret",
 		"collection_gather_owner_lease", "collection_gather_runner_publication",
-		"collection_gather_prior_qualification", "collection_gather_original_host":
+		"collection_gather_prior_qualification", "collection_gather_original_host",
+		"collection_cache_capture_drift", "collection_cache_capture_first", "collection_cache_capture_second",
+		"collection_cache_exact_source", "collection_cache_final_source", "collection_cache_original_base",
+		"collection_gather_artifact_digest", "collection_gather_artifact_size", "collection_gather_compact_protocol",
+		"collection_gather_guest_artifact", "collection_gather_guest_huge_host", "collection_gather_guest_huge_physical",
+		"collection_gather_guest_huge_root", "collection_gather_guest_huge_targets", "collection_gather_guest_view",
+		"collection_gather_host_digest", "collection_gather_host_identity", "collection_gather_host_ledger",
+		"collection_gather_host_policy", "collection_gather_journal", "collection_gather_linux_artifact",
+		"collection_gather_owner_binding", "collection_gather_prior_floor", "collection_gather_prior_identity",
+		"collection_gather_prior_reader", "collection_gather_prior_required", "collection_gather_prior_target",
+		"collection_gather_qualification", "collection_gather_report_identity", "collection_gather_report_size",
+		"collection_gather_report_validation", "collection_gather_runner_capacity", "collection_gather_runner_identity",
+		"collection_gather_runner_reader", "collection_gather_runner_settlement", "collection_gather_runtime_digest",
+		"collection_gather_runtime_projection", "collection_gather_runtime_source", "collection_gather_secret_binding",
+		"collection_gather_target_floor", "collection_gather_target_limits", "collection_gather_vm_capacity",
+		"collection_gather_vm_identity":
 		return true
 	default:
 		return false
@@ -56,28 +71,60 @@ func qualifierDiagnosticStage(stage string) bool {
 }
 
 func qualifierDiagnosticReason(reason string) bool {
+	if strings.HasPrefix(reason, "root_discovery_") || strings.HasPrefix(reason, "root_resource_") {
+		suffix := strings.TrimPrefix(strings.TrimPrefix(reason, "root_discovery_"), "root_resource_")
+		switch suffix {
+		case "socket_identity", "deadline", "canceled", "transport", "owner_unavailable", "busy", "service_unavailable",
+			"http_status", "cache_policy", "body_read", "body_size", "wire", "schema", "owner_mismatch":
+			return reason == "root_discovery_"+suffix || reason == "root_resource_"+suffix
+		default:
+			return false
+		}
+	}
 	switch reason {
 	case "unconfirmed", "outside_budget_below_proof", "target_budget_above_usable_memory",
 		"deadline", "canceled", "forbidden", "unauthorized", "not_found",
-		"agent_owner_unavailable", "agent_coordination_busy", "agent_original_journal_unconfirmed":
+		"agent_owner_unavailable", "agent_coordination_busy", "agent_original_journal_unconfirmed",
+		"guest_huge_host_source_required", "guest_huge_physical_source_required":
 		return true
 	default:
 		return false
 	}
 }
 
+// The automatic collector reports a line on each change of failure, then one
+// terminal record. Never select a matching substring from arbitrary Pod logs.
 func parseQualifierDiagnostic(raw string) (stage, reason string, ok bool) {
 	if len(raw) >= qualifierDiagnosticLogLimit {
 		return "", "", false
 	}
-	line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+	const attempt = "qualification collection attempt failed stage="
 	const prefix = "qualification not issued stage="
 	const suffix = "; preserve original input and any unconfirmed protected object"
+	lines := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
+	var previousStage, previousReason string
+	for _, line := range lines[:len(lines)-1] {
+		fields, found := strings.CutPrefix(strings.TrimSuffix(line, "\r"), attempt)
+		name, why, split := strings.Cut(fields, " reason=")
+		current := "collection_" + name
+		if !found || !split || !qualifierDiagnosticStage(current) || !qualifierDiagnosticReason(why) ||
+			(previousStage == current && previousReason == why) {
+			return "", "", false
+		}
+		previousStage, previousReason = current, why
+	}
+	line := strings.TrimSuffix(lines[len(lines)-1], "\r")
 	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, suffix) {
 		return "", "", false
 	}
 	stage, reason, ok = strings.Cut(strings.TrimSuffix(strings.TrimPrefix(line, prefix), suffix), " reason=")
-	return stage, reason, ok && qualifierDiagnosticStage(stage) && qualifierDiagnosticReason(reason)
+	if !ok || !qualifierDiagnosticStage(stage) || !qualifierDiagnosticReason(reason) {
+		return "", "", false
+	}
+	if previousStage != "" && strings.HasPrefix(stage, "collection_") && (stage != previousStage || reason != previousReason) {
+		return "", "", false
+	}
+	return stage, reason, true
 }
 
 func (f qualificationFailureView) valid() bool {
@@ -157,7 +204,7 @@ func observeQualificationFailure(ctx context.Context, clients kubernetes.Interfa
 		return f
 	}
 	f.PodUID = pod.UID
-	// Only the exact one-line collector protocol can enter the failure receipt.
+	// Require the complete bounded collector transcript or the legacy terminal record.
 	stage, reason, known := parseQualifierDiagnostic(end.Message)
 	evidence := "qualifier_termination"
 	if !known {

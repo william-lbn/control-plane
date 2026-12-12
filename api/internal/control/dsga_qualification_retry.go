@@ -85,7 +85,11 @@ func dsgaQualificationStoppedBeforeGuestRootEvidence(job *batch.Job, pod *core.P
 		(f.Evidence != "qualifier_termination" && f.Evidence != "qualifier_log") {
 		return false
 	}
-	if f.Reason != "unconfirmed" && f.Reason != "deadline" && f.Reason != "agent_owner_unavailable" {
+	switch f.Reason {
+	case "unconfirmed", "deadline", "agent_owner_unavailable",
+		"root_discovery_owner_unavailable", "root_resource_owner_unavailable", "root_discovery_busy", "root_resource_busy",
+		"root_discovery_service_unavailable", "root_resource_service_unavailable":
+	default:
 		return false
 	}
 	end := originalFailedQualifierPod(job, pod)

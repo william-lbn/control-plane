@@ -247,3 +247,41 @@ func TestDSGAQualifierDiagnosticPostgresRetention(t *testing.T) {
 		t.Fatal("foreign project can read original diagnostic", err)
 	}
 }
+
+const ownerAttempt = "qualification collection attempt failed stage=gather_guest_root reason=root_discovery_owner_unavailable"
+const ownerTerminal = "qualification not issued stage=collection_gather_guest_root reason=root_discovery_owner_unavailable; preserve original input and any unconfirmed protected object"
+
+func TestDSGAQualifierDiagnosticAttemptProtocol(t *testing.T) {
+	for _, raw := range []string{
+		ownerAttempt + "\n" + ownerTerminal + "\n",
+		ownerAttempt + "\r\n" + ownerTerminal + "\r\n",
+		strings.Replace(ownerAttempt, "root_discovery_owner_unavailable", "root_resource_busy", 1) + "\n" + ownerAttempt + "\n" + ownerTerminal,
+	} {
+		stage, reason, ok := parseQualifierDiagnostic(raw)
+		if !ok || stage != "collection_gather_guest_root" || reason != "root_discovery_owner_unavailable" {
+			t.Fatalf("attempt receipt not recognized: %q %q", stage, reason)
+		}
+	}
+	for _, raw := range []string{
+		ownerAttempt, ownerAttempt + "\n", ownerTerminal + "\n" + ownerTerminal,
+		ownerAttempt + "\n" + ownerAttempt + "\n" + ownerTerminal,
+		"foreign\n" + ownerTerminal,
+		strings.Replace(ownerAttempt, "gather_guest_root", "gather_guest_huge_host", 1) + "\n" + ownerTerminal,
+		strings.Replace(ownerAttempt, "root_discovery_owner_unavailable", "root_discovery_private", 1) + "\n" + ownerTerminal,
+		strings.Replace(ownerAttempt, "gather_guest_root", "publication", 1) + "\n" + ownerTerminal,
+		ownerAttempt + "\n" + strings.Replace(ownerTerminal, "owner_unavailable", "busy", 1),
+		ownerAttempt + "\n" + ownerTerminal + "\nextra",
+		ownerAttempt + "\n" + ownerTerminal + "\n\n",
+		strings.Repeat("x", qualifierDiagnosticLogLimit) + "\n" + ownerTerminal,
+	} {
+		if _, _, ok := parseQualifierDiagnostic(raw); ok {
+			t.Fatal("ambiguous or incomplete receipt accepted")
+		}
+	}
+	// Attempts can precede a complete collection followed by issuer failure.
+	// This terminal message can be reported but never counts as a collection failure.
+	raw := ownerAttempt + "\n" + strings.NewReplacer("collection_gather_guest_root", "publication_unconfirmed", "root_discovery_owner_unavailable", "unconfirmed").Replace(ownerTerminal)
+	if stage, _, ok := parseQualifierDiagnostic(raw); !ok || stage != "publication_unconfirmed" {
+		t.Fatal("issuer terminal stage lost")
+	}
+}
