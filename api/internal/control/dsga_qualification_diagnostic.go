@@ -92,28 +92,36 @@ func qualifierDiagnosticReason(reason string) bool {
 	}
 }
 
-// The automatic collector reports a line on each change of failure, then one
-// terminal record. Never select a matching substring from arbitrary Pod logs.
-func parseQualifierDiagnostic(raw string) (stage, reason string, ok bool) {
-	if len(raw) >= qualifierDiagnosticLogLimit {
-		return "", "", false
+// The collector writes one attempt line per change of failure on stderr.
+// Kubernetes combines stderr with the terminal stdout record for successful
+// Jobs. Validate the whole transcript before interpreting its last line.
+func splitQualifierTranscript(raw string, limit int) (line, previousStage, previousReason string, ok bool) {
+	if len(raw) == 0 || len(raw) >= limit {
+		return "", "", "", false
 	}
 	const attempt = "qualification collection attempt failed stage="
-	const prefix = "qualification not issued stage="
-	const suffix = "; preserve original input and any unconfirmed protected object"
 	lines := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
-	var previousStage, previousReason string
 	for _, line := range lines[:len(lines)-1] {
 		fields, found := strings.CutPrefix(strings.TrimSuffix(line, "\r"), attempt)
 		name, why, split := strings.Cut(fields, " reason=")
 		current := "collection_" + name
 		if !found || !split || !qualifierDiagnosticStage(current) || !qualifierDiagnosticReason(why) ||
 			(previousStage == current && previousReason == why) {
-			return "", "", false
+			return "", "", "", false
 		}
 		previousStage, previousReason = current, why
 	}
-	line := strings.TrimSuffix(lines[len(lines)-1], "\r")
+	line = strings.TrimSuffix(lines[len(lines)-1], "\r")
+	return line, previousStage, previousReason, line != ""
+}
+
+func parseQualifierDiagnostic(raw string) (stage, reason string, ok bool) {
+	const prefix = "qualification not issued stage="
+	const suffix = "; preserve original input and any unconfirmed protected object"
+	line, previousStage, previousReason, ok := splitQualifierTranscript(raw, qualifierDiagnosticLogLimit)
+	if !ok {
+		return "", "", false
+	}
 	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, suffix) {
 		return "", "", false
 	}

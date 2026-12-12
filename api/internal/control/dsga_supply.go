@@ -310,14 +310,14 @@ func waitDSGAQualification(ctx context.Context, clients kubernetes.Interface, or
 				len(pod.Status.ContainerStatuses) != 1 || pod.Status.ContainerStatuses[0].RestartCount != 0 || pod.Status.ContainerStatuses[0].State.Terminated == nil || pod.Status.ContainerStatuses[0].State.Terminated.ExitCode != 0 {
 				return zero, errDSGACreationIdentity
 			}
-			limit := int64(64 << 10)
+			limit := int64(qualifierResultLogLimit)
 			raw, err := clients.CoreV1().Pods(got.Namespace).GetLogs(pod.Name, &core.PodLogOptions{Container: "qualifier", LimitBytes: &limit}).DoRaw(ctx)
 			if err != nil {
 				return zero, err
 			}
-			var result qualificationissuer.Result
-			if dsgapi.UnmarshalObject(raw, &result) != nil || result.Source.Validate() != nil || len(result.ReportSHA256) != 64 || len(result.LinuxArtifactSHA256) != 64 || len(result.ContinuousArtifactSHA256) != 64 {
-				return zero, errDSGACreationIdentity
+			result, err := decodeDSGAQualificationResult(raw)
+			if err != nil {
+				return zero, err
 			}
 			// 读取日志后原Pod/Job UID再核，丢回复或替代执行不冒成功。
 			again, err := clients.CoreV1().Pods(got.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
@@ -361,4 +361,26 @@ func (b *dsgaCreationBinding) publishInitialRuntimeSelection(ctx context.Context
 	}
 	_, err = b.supplyFact(ctx, "runtime_selection", dsgaSupplyObject{cm.Name, string(cm.UID), selected.Digest()})
 	return err
+}
+
+const qualifierResultLogLimit = 64 << 10
+
+func decodeDSGAQualificationResult(raw []byte) (qualificationissuer.Result, error) {
+	var zero, result qualificationissuer.Result
+	line, _, _, ok := splitQualifierTranscript(string(raw), qualifierResultLogLimit)
+	if !ok || dsgapi.UnmarshalObject([]byte(line), &result) != nil || result.Source.Validate() != nil ||
+		(result.BaseSource != nil && result.BaseSource.Validate() != nil) {
+		return zero, errDSGACreationIdentity
+	}
+	for _, digest := range []string{result.ReportSHA256, result.LinuxArtifactSHA256, result.ContinuousArtifactSHA256} {
+		if len(digest) != 64 {
+			return zero, errDSGACreationIdentity
+		}
+		for _, c := range digest {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return zero, errDSGACreationIdentity
+			}
+		}
+	}
+	return result, nil
 }
