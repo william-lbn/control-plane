@@ -423,6 +423,10 @@ func dsgaStartupRunnerReason(vm *vmv1.VirtualMachine, pod *corev1.Pod) string {
 func (binding *dsgaCreationBinding) waitOriginalInitialization(ctx context.Context) (dsgaInitializationResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	// 共享原初始化期限，禁止为轮询延长总等待时间。
+	if err := binding.pollOriginalGenericCompute(ctx, observeConfiguredCompute); err != nil {
+		return dsgaInitializationResponse{}, err
+	}
 	for {
 		fact, err := binding.observeInitialization(ctx)
 		if err == nil || !errors.Is(err, errDSGAInitializationPending) {

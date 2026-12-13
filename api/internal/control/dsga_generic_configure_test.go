@@ -57,3 +57,37 @@ func TestDSGAGenericConfigureRechecksLeaseBeforeAnyPost(t *testing.T) {
 		t.Fatal("expired creator submitted native config")
 	}
 }
+
+func TestDSGAGenericStartupObservationOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+		want error
+	}{
+		{"empty after lost acknowledgement", 200, `{"status":"empty"}`, errDSGAInitializationPending},
+		{"staged", 200, `{"status":"configuration_pending"}`, errDSGAInitializationPending},
+		{"initializing", 200, `{"status":"init"}`, errDSGAInitializationPending},
+		{"applying", 200, `{"status":"configuration"}`, errDSGAInitializationPending},
+		{"running", 200, `{"status":"running"}`, nil},
+		{"exited", 200, `{"status":"failed"}`, errDSGANativeConfigure},
+		{"unexpected", 200, `{"status":"unknown"}`, errDSGANativeConfigure},
+		{"denied", 401, `{"status":"running"}`, errDSGANativeConfigure},
+		{"temporary", 503, "", errDSGAInitializationPending},
+		{"ambiguous", 200, `{"status":"init","status":"running"}`, errDSGANativeConfigure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			c := &http.Client{Transport: genericConfigureTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.Path != "/status" || r.URL.RawQuery != "" {
+					t.Fatal("observation changed native state")
+				}
+				reads++
+				return &http.Response{StatusCode: tc.code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			if err := observeGenericComputeRunning(context.Background(), c, "http://127.0.0.1:3080", "test"); !errors.Is(err, tc.want) || reads != 1 {
+				t.Fatalf("result %v reads %d", err, reads)
+			}
+		})
+	}
+}
