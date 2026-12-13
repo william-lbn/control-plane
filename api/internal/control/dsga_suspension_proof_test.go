@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -317,8 +318,22 @@ func testDSGAResumeGeneration(t *testing.T, ctx context.Context, b *dsgaCreation
 	if w := post("resume", `"2"`, "same-resume-intent"); w.Code != 202 || !strings.HasSuffix(w.Header().Get("Location"), "/"+id) {
 		t.Fatalf("replay changed the original Operation: %d %s", w.Code, w.Body.String())
 	}
-	if w := post("resume", `"2"`, "different-resume-key"); w.Code != 409 {
-		t.Fatalf("a concurrent resume was accepted: %d %s", w.Code, w.Body.String())
+	var joins [4]*httptest.ResponseRecorder
+	var group sync.WaitGroup
+	for i := range joins {
+		group.Go(func() { joins[i] = post("resume", `"2"`, fmt.Sprintf("concurrent-resume-key-%d", i)) })
+	}
+	group.Wait()
+	for _, join := range joins {
+		if join.Code != 202 || !strings.HasSuffix(join.Header().Get("Location"), "/"+id) {
+			t.Fatalf("resume did not join the original operation: %d", join.Code)
+		}
+	}
+	if w := post("resume", `"1"`, "stale-concurrent-resume"); w.Code != 412 {
+		t.Fatal("stale version joined in-flight resume", w.Code)
+	}
+	if w := post("resume", `"1"`, "concurrent-resume-key-1"); w.Code != 409 {
+		t.Fatal("joined key lost request scope", w.Code)
 	}
 	if _, err := s.db.Exec(ctx, `UPDATE operations SET payload=payload-'resume_from' WHERE id=$1`, id); err == nil {
 		t.Fatal("settled predecessor could be changed")
@@ -362,6 +377,10 @@ func testDSGAResumeGeneration(t *testing.T, ctx context.Context, b *dsgaCreation
 	exec(`UPDATE operation_steps SET state='failed',attempts=1 WHERE operation_id=$1 AND ordinal=3`, id)
 	exec(`UPDATE operations SET state='failed',finished_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL,retryable=true WHERE id=$1`, id)
 	retirePath := "resume/" + id + "/retire"
+	if w := post("resume", `"2"`, "concurrent-resume-key-1"); w.Code != 202 || !strings.HasSuffix(w.Header().Get("Location"), "/"+id) {
+		t.Fatal("joined key lost original operation after failure", w.Code)
+	}
+
 	if w := post("resume", `"2"`, "successor-resume-key"); w.Code != 409 {
 		t.Fatalf("unsettled failed resume allowed a successor: %d %s", w.Code, w.Body.String())
 	}

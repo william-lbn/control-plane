@@ -20,6 +20,23 @@ type dsgaIdleCandidate struct {
 }
 
 func dsgaIdleEligible(ctx context.Context, tx pgx.Tx, endpoint, vmUID string, since time.Time, seconds int) (bool, error) {
+	return dsgaIdleWindow(ctx, tx, endpoint, vmUID, since, seconds, nil)
+}
+
+// The last read uses the same bound SQL observer as the monitor. It is an
+// additional sample, never a replacement for the configured idle window.
+type dsgaLiveIdleSample struct {
+	boot     time.Time
+	sessions int64
+	clients  int64
+}
+
+func (live dsgaLiveIdleSample) follows(boot time.Time, total int64) bool {
+	return !boot.IsZero() && live.boot.Equal(boot) && live.clients == 0 && total >= 0 &&
+		live.sessions > total && live.sessions-total == 1
+}
+
+func dsgaIdleWindow(ctx context.Context, tx pgx.Tx, endpoint, vmUID string, since time.Time, seconds int, live *dsgaLiveIdleSample) (bool, error) {
 	rows, err := tx.Query(ctx, `SELECT sampled_at,observed_state,connections,
  COALESCE(errors ? 'postgres',false),dsga_pg_started_at,dsga_pg_sessions
  FROM metric_samples WHERE endpoint_id=$1 AND dsga_vm_uid=$2 AND sampled_at >= $3
@@ -57,6 +74,9 @@ func dsgaIdleEligible(ctx context.Context, tx pgx.Tx, endpoint, vmUID string, si
 		return false, err
 	}
 	rows.Close()
+	if live != nil && !live.follows(boot, total) {
+		return false, nil
+	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return false, err

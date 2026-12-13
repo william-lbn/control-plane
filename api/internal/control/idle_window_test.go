@@ -68,3 +68,23 @@ func TestIdleWindowUsesContinuousCurrentGenerationEvidence(t *testing.T) {
 		t.Fatal("valid new window after activity never recovers")
 	}
 }
+
+func TestDSGAIdleFinalReadMustFollowTheOriginalBoot(t *testing.T) {
+	boot := time.Unix(123, 0)
+	sample := dsgaLiveIdleSample{boot: boot, sessions: 11}
+	if !sample.follows(boot, 10) {
+		t.Fatal("lost the one expected monitor connection")
+	}
+	for name, s := range map[string]dsgaLiveIdleSample{
+		"connected":      {boot, 11, 1},
+		"short session":  {boot, 12, 0},
+		"counter reset":  {boot, 1, 0},
+		"unchanged":      {boot, 10, 0},
+		"new postmaster": {boot.Add(time.Second), 11, 0},
+		"no boot":        {time.Time{}, 11, 0},
+	} {
+		if s.follows(boot, 10) {
+			t.Fatalf("%s permitted automatic suspension", name)
+		}
+	}
+}

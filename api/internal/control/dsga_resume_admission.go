@@ -80,6 +80,13 @@ func (s *server) queueDSGAResume(ctx context.Context, project, endpoint string, 
 		return "", err
 	}
 	p.TenantID = tenant
+	// 只汇合同一暂停代次和版本的公开唤醒。调用者已通过当前项目授权，
+	// 且持有项目、分支、端点锁。新请求键独立绑定原操作，重试时仍指向它。
+	if id, err := joinCurrentDSGAResume(ctx, tx, p, version, actor, key, hash); err != nil {
+		return "", err
+	} else if id != "" {
+		return id, tx.Commit(ctx)
+	}
 	id, err := s.queueDSGAResumeTx(ctx, tx, p, major, region, version, actor, request, key, hash)
 	if err != nil {
 		return "", err
@@ -174,4 +181,28 @@ func (s *server) queueDSGAResumeTx(ctx context.Context, tx pgx.Tx, p createPaylo
 		return "", err
 	}
 	return id, nil
+}
+
+// Matching an active Operation never creates a second VM or changes the
+// original requester. Do not join an unresolved failed boot or an older generation.
+func joinCurrentDSGAResume(ctx context.Context, tx pgx.Tx, p createPayload, version int64, actor, key, hash string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO idempotency_keys(actor_id,key_hash,request_hash,operation_id)
+ SELECT $1,$2,$3,r.id FROM endpoints e
+ JOIN operations r ON r.project_id=e.project_id AND r.resource_type='endpoint' AND r.resource_id=e.id
+ JOIN operations gone ON gone.id=r.payload->>'resume_from' AND gone.project_id=e.project_id AND gone.resource_id=e.id
+ JOIN operations original ON original.id=gone.payload->>'creation_operation_id' AND original.project_id=e.project_id
+ WHERE e.project_id=$4 AND e.id=$5 AND e.branch_id=$6 AND e.version=$7 AND e.state='suspended'
+ AND e.deleted_at IS NULL AND e.workload_kind='neonvm' AND e.workload_name=$8
+ AND r.action='resume_endpoint_dsga_v1' AND r.state IN ('queued','running','retry_wait')
+ AND r.payload->>'endpoint_id'=e.id AND r.payload->>'branch_id'=e.branch_id
+ AND gone.action='suspend_endpoint_dsga_v1' AND gone.state='succeeded' AND gone.finished_at IS NOT NULL
+ AND ((e.dsga_runtime_operation_id=original.id AND original.action='resume_endpoint_dsga_v1')
+  OR (e.dsga_runtime_operation_id IS NULL AND original.action IN ('create_project_dsga_v1','create_endpoint_dsga_v1')))
+ AND EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.operation_id=r.id AND k.actor_id=r.actor_id AND k.request_hash=$3)
+ RETURNING operation_id`, actor, keyHash(key), hash, p.ProjectID, p.EndpointID, p.BranchID, version, kubeName(p.EndpointID)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }

@@ -369,6 +369,9 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 			code, message = "reconcile_timeout", "Reconciliation timed out"
 		}
 	}
+	if action == dsgaSuspendAction && errors.Is(stepErr, errDSGAIdleSuspensionIneligible) {
+		state, code, message, retryable = "failed", "idle_evidence_changed", "Idle evidence changed before drain. The endpoint remains active. A new idle window or an explicit request is required.", true
+	}
 	if errors.Is(stepErr, errDriverPanic) {
 		state, code, message, retryable = "failed", "driver_panic", "Worker driver failed internally; inspect operation ID and repair before retry", false
 	}

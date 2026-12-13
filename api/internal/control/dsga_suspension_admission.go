@@ -167,6 +167,33 @@ func (s *server) queueDSGASuspension(ctx context.Context, project, endpoint stri
 			return "", errDSGAIdleSuspensionIneligible
 		}
 	}
+	// A VM has a single suspension operation. A late client may have
+	// invalidated a prior automatic decision before any selection existed.
+	// Reuse only that pre-selection operation and never replace a pending drain.
+	var existing string
+	err = tx.QueryRow(ctx, `UPDATE operations o SET state='queued',finished_at=NULL,
+        error_code=NULL,error_message=NULL,lease_owner=NULL,lease_expires_at=NULL
+      WHERE o.project_id=$1 AND o.resource_type='endpoint' AND o.resource_id=$2
+      AND o.action='suspend_endpoint_dsga_v1' AND o.actor_id=$3 AND o.state='failed'
+      AND o.retryable AND o.error_code='idle_evidence_changed'
+      AND o.payload->>'vm_uid'=$4 AND o.payload->>'creation_operation_id'=$5
+      AND o.payload->>'branch_id'=$6
+      AND NOT EXISTS(SELECT 1 FROM dsga_suspension_intents i WHERE i.operation_id=o.id)
+      AND NOT EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.operation_id=o.id)
+      RETURNING o.id`, project, endpoint, dsgaIdleActor, p.VMUID, p.CreationOperation, p.BranchID).Scan(&existing)
+	if err == nil {
+		if idle == nil {
+			// A deliberate manual request, checked under the same endpoint locks.
+			if _, err = tx.Exec(ctx, `INSERT INTO idempotency_keys(actor_id,key_hash,request_hash,operation_id)
+                VALUES($1,$2,$3,$4)`, actor, key, hash, existing); err != nil {
+				return "", err
+			}
+		}
+		return existing, tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
 	id := newID("op_")
 	payload, err := json.Marshal(p)
 	if err != nil {

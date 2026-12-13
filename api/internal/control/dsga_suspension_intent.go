@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
@@ -167,6 +168,15 @@ func (s *server) selectDSGASuspension(ctx context.Context, id, worker string, p 
 	if err != nil {
 		return empty, err
 	}
+	// A new automatic drain requires current SQL evidence. Once selection has
+	// reached the Owner, retries must reconcile it even when admission is closed.
+	if freeze || current.Digest() != intent.Selection.Next.Digest() {
+		release, err := s.recheckAutomaticSuspension(ctx, id, worker, p)
+		if err != nil {
+			return empty, err
+		}
+		defer release()
+	}
 	if freeze {
 		node, err := clients.CoreV1().Nodes().Get(ctx, vm.Status.Node, metav1.GetOptions{})
 		if err != nil {
@@ -189,4 +199,79 @@ func (s *server) selectDSGASuspension(ctx context.Context, id, worker string, p 
 		return empty, err
 	}
 	return intent, writeDSGASelection(ctx, clients, cm, current, intent.Selection)
+}
+
+// Only the transition before the durable selection may be declined. The
+// exclusive gate excludes internal observations, not customer connections.
+// Admission closure and native drain still have to be proven by the Owner.
+func (s *server) recheckAutomaticSuspension(ctx context.Context, id, worker string, p dsgaSuspensionPayload) (func(), error) {
+	var automatic bool
+	err := s.db.QueryRow(ctx, `SELECT o.actor_id=$2 AND NOT EXISTS (
+      SELECT 1 FROM idempotency_keys k WHERE k.operation_id=o.id)
+      FROM operations o WHERE o.id=$1 AND o.project_id=$3 AND o.resource_id=$4
+      AND o.action='suspend_endpoint_dsga_v1' AND o.payload->>'vm_uid'=$5`,
+		id, dsgaIdleActor, p.ProjectID, p.EndpointID, p.VMUID).Scan(&automatic)
+	if err != nil {
+		return nil, err
+	}
+	if !automatic {
+		return func() {}, nil
+	}
+	if !dsgaAutoSuspensionEnabled() {
+		return nil, errDSGAIdleSuspensionIneligible
+	}
+	verify, cancel := context.WithTimeout(ctx, monitorSampleInterval)
+	defer cancel()
+	release, err := s.acquireProbeGate(verify, p.EndpointID, false)
+	if err != nil {
+		return nil, err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			release()
+		}
+	}()
+	if err = s.assertLease(verify, id, worker); err != nil {
+		return nil, err
+	}
+	stage := ""
+	row, boot, sessions, err := s.sampleDSGAStats(verify, record{"id": p.EndpointID, "project_id": p.ProjectID, "selector": selector(p.EndpointID)}, &p.VMUID, &stage)
+	if err != nil || len(row) == 0 {
+		return nil, errDSGAIdleSuspensionIneligible
+	}
+	clients, ok := row[0].(int64)
+	if !ok || clients != 0 {
+		return nil, errDSGAIdleSuspensionIneligible
+	}
+	live := dsgaLiveIdleSample{boot: boot, sessions: sessions, clients: clients}
+	tx, err := s.db.Begin(verify)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(verify)
+	var since time.Time
+	var seconds int
+	err = tx.QueryRow(verify, `SELECT e.updated_at,e.idle_timeout_seconds FROM endpoints e
+     WHERE e.id=$1 AND e.project_id=$2 AND e.branch_id=$3 AND e.state='active'
+     AND e.deleted_at IS NULL AND e.scale_to_zero AND e.workload_kind='neonvm'
+     AND e.idle_timeout_seconds BETWEEN 60 AND 3600`, p.EndpointID, p.ProjectID, p.BranchID).Scan(&since, &seconds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errDSGAIdleSuspensionIneligible
+	}
+	if err != nil {
+		return nil, err
+	}
+	ok, err = dsgaIdleWindow(verify, tx, p.EndpointID, p.VMUID, since, seconds, &live)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errDSGAIdleSuspensionIneligible
+	}
+	if err = tx.Commit(verify); err != nil {
+		return nil, err
+	}
+	keep = true
+	return release, nil
 }

@@ -103,6 +103,22 @@ func TestDSGAAutomaticSuspensionBindsSamplesAndCurrentPolicy(t *testing.T) {
 		Scan(&action, &actor, &selectedVM); err != nil || action != dsgaSuspendAction || actor != dsgaIdleActor || selectedVM != vm {
 		t.Fatalf("unexpected suspension Operation: %s %s %s %v", action, actor, selectedVM, err)
 	}
+	if _, err := s.db.Exec(ctx, `UPDATE operations SET state='failed',retryable=true,error_code='idle_evidence_changed',finished_at=clock_timestamp() WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	setPolicy(false, now.Add(-2*time.Minute))
+	reject(1, eligible, errDSGAIdleSuspensionIneligible)
+	setPolicy(true, now.Add(-2*time.Minute))
+	again, err := queue(1, eligible)
+	if err != nil || again != id {
+		t.Fatalf("idle retry lost original operation %q %v", again, err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE operations SET state='failed',retryable=true,error_code='idle_evidence_changed',finished_at=clock_timestamp() WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	put(now.Add(-time.Second), boot, vm, 1, 105)
+	reject(1, eligible, errDSGAIdleSuspensionIneligible)
+
 }
 
 func TestDSGASuspensionAdmissionReplaysOriginalPublicOperation(t *testing.T) {
