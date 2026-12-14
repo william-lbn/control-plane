@@ -380,21 +380,28 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	observerStart := time.Now()
 	response, err := client.Do(request)
 	if err != nil {
+		logDSGAObserverRead(r.Method, r.URL.Path, "round_trip", 0, observerStart, err)
 		deny(http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
 	media, _, err = mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || response.Header.Get("Content-Encoding") != "" || response.StatusCode < 200 || response.StatusCode >= 300 && response.StatusCode < 400 {
+		logDSGAObserverRead(r.Method, r.URL.Path, "headers", response.StatusCode, observerStart, err)
 		deny(http.StatusBadGateway)
 		return
 	}
 	result, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	if err != nil || len(result) > 1<<20 || !json.Valid(result) {
+		logDSGAObserverRead(r.Method, r.URL.Path, "body", response.StatusCode, observerStart, err)
 		deny(http.StatusBadGateway)
 		return
+	}
+	if response.StatusCode >= 500 && response.StatusCode < 600 {
+		logDSGAObserverRead(r.Method, r.URL.Path, "upstream_status", response.StatusCode, observerStart, nil)
 	}
 	// 只透传有界JSON事实与状态码，不复制上游Set-Cookie/Location/缓存头。
 	// 502/取消只能表示未知；Agent须保留完整原意图并查询，不因网关失败重试POST。
