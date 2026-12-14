@@ -38,7 +38,8 @@ const dsgaStatisticsSQL = `SELECT
   AND state='idle' AND usename <> 'control_probe' AND (client_addr IS NOT NULL OR usename <> 'cloud_admin')),
  pg_catalog.pg_database_size(pg_catalog.current_database()),deadlocks,tup_inserted,tup_updated,tup_deleted,
  pg_catalog.pg_postmaster_start_time(),current_setting('neon.tenant_id'),current_setting('neon.timeline_id'),
- (SELECT pg_catalog.sum(sessions)::bigint FROM pg_catalog.pg_stat_database)
+ (SELECT pg_catalog.sum(sessions)::bigint FROM pg_catalog.pg_stat_database),
+ pg_catalog.pg_is_in_recovery(), current_user
  FROM pg_catalog.pg_stat_database WHERE datname=pg_catalog.current_database()
  AND current_setting('track_activities')='on'`
 
@@ -151,7 +152,7 @@ func (s *server) sample(parent context.Context, endpoint record) error {
 			values[1], values[3] = cpu, mem
 		}
 	}
-	if managedDSGA && state == "active" {
+	if managedDSGA && state == "active" && endpoint["state"] == "active" {
 		stage := "source_unavailable"
 		result, boot, sessions, err := s.sampleDSGAStats(ctx, endpoint, dsgaVMUID, &stage)
 		probeStage = &stage
@@ -162,7 +163,7 @@ func (s *server) sample(parent context.Context, endpoint record) error {
 			pgStartedAt = &boot
 			pgSessions = &sessions
 		}
-	} else if endpoint["source"] == "managed" && endpoint["workload_kind"] == "neonvm" && state == "active" {
+	} else if !managedDSGA && endpoint["source"] == "managed" && endpoint["workload_kind"] == "neonvm" && state == "active" {
 		secret, err := s.kube.request(ctx, "GET", s.kube.path("secret", stringVal(endpoint["workload_name"])+"-config"), nil)
 		if err != nil {
 			errorsBySource["postgres"] = "probe_secret_unavailable"
@@ -216,9 +217,16 @@ func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *stri
 	if e == nil || uid == nil || e.VMUID != *uid || stringVal(endpoint["selector"]) != selector(e.Payload.EndpointID) {
 		return nil, time.Time{}, 0, errDSGACreationIdentity
 	}
-	clients, vm, _, _, err := s.readDSGABoundSelection(ctx, e)
+	clients, vm, _, selected, err := s.readDSGABoundSelection(ctx, e)
 	if err != nil {
 		return nil, time.Time{}, 0, err
+	}
+	if selected.SuspensionOperation != "" || vm.Status.PodName == "" {
+		return nil, time.Time{}, 0, errDSGACreationIdentity
+	}
+	pod, err := clients.CoreV1().Pods(vm.Namespace).Get(ctx, vm.Status.PodName, metav1.GetOptions{})
+	if err != nil || !isDSGASuspensionRunner(vm, pod) {
+		return nil, time.Time{}, 0, errDSGACreationIdentity
 	}
 	name := vm.Name + "-credentials"
 	secret, err := clients.CoreV1().Secrets(vm.Namespace).Get(ctx, name, metav1.GetOptions{})
@@ -235,18 +243,29 @@ func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *stri
 		*stage = serviceProbeFailure(err)
 		return nil, time.Time{}, 0, errDSGAInitializationPending
 	}
-	if len(result.Rows) != 1 || len(result.Rows[0]) != 12 {
+	if result.Truncated || len(result.Rows) != 1 || len(result.Rows[0]) != 14 {
 		return nil, time.Time{}, 0, errDSGAInitializationPending
 	}
 	row := result.Rows[0]
 	boot, ok := row[8].(time.Time)
 	sessions, counted := row[11].(int64)
 	if !ok || !counted || sessions < 0 || boot.Before(vm.CreationTimestamp.Time) || boot.After(time.Now()) ||
-		row[9] != e.Payload.TenantID || row[10] != e.Payload.TimelineID {
+		row[9] != e.Payload.TenantID || row[10] != e.Payload.TimelineID ||
+		row[12] != (e.Payload.EndpointType == "read_only") || row[13] != "control_probe" {
 		return nil, time.Time{}, 0, errDSGACreationIdentity
 	}
-	_, latest, _, _, err := s.readDSGABoundSelection(ctx, e)
-	if err != nil || vm.UID != latest.UID || vm.Status.PodName != latest.Status.PodName {
+	observe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	open := s.sampledAdmissionOpen(observe, clients, e, secret, pod.Name, selected)
+	cancel()
+	if !open {
+		return nil, time.Time{}, 0, errDSGAInitializationPending
+	}
+	_, latest, _, after, err := s.readDSGABoundSelection(ctx, e)
+	if err != nil || vm.UID != latest.UID || vm.Status.PodName != latest.Status.PodName || selected.Digest() != after.Digest() {
+		return nil, time.Time{}, 0, errDSGACreationIdentity
+	}
+	latestPod, err := clients.CoreV1().Pods(latest.Namespace).Get(ctx, latest.Status.PodName, metav1.GetOptions{})
+	if err != nil || !isDSGASuspensionRunner(latest, latestPod) || pod.UID != latestPod.UID {
 		return nil, time.Time{}, 0, errDSGACreationIdentity
 	}
 	*stage = "sql_bound"
@@ -255,5 +274,6 @@ func (s *server) sampleDSGAStats(ctx context.Context, endpoint record, uid *stri
 	} else if result.transport == "tls" {
 		*stage = "sql_bound_tls"
 	}
+	*stage += ":" + probeGeneration(e.Operation, e.VMUID, string(pod.UID), selected.Digest(), boot)
 	return row[:8], boot, sessions, nil
 }

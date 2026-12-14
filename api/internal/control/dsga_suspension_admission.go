@@ -71,7 +71,10 @@ func (s *server) suspendDSGAEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) queueDSGASuspension(ctx context.Context, project, endpoint string, version int64, actor, request, key, hash string, idle *dsgaIdleCandidate) (string, error) {
-	if idle != nil && (!dsgaAutoSuspensionEnabled() || actor != dsgaIdleActor || idle.vmUID == "" || idle.window < 60 || idle.window > 3600) {
+	if idle == nil && (actor == dsgaIdleActor || actor == "" || key == "" || hash == "") {
+		return "", errDSGACreationAuthority
+	}
+	if idle != nil && (key != "" || hash != "" || !dsgaAutoSuspensionEnabled() || actor != dsgaIdleActor || idle.vmUID == "" || idle.window < 60 || idle.window > 3600) {
 		return "", errDSGAIdleSuspensionIneligible
 	}
 	tx, err := s.db.Begin(ctx)
@@ -155,7 +158,35 @@ func (s *server) queueDSGASuspension(ctx context.Context, project, endpoint stri
 	if err != nil {
 		return "", err
 	}
+	// An immutable intent records a target, not proof of publication or
+	// idleness. Only resume a failed automatic selection, never a drain.
+	// A manual caller has already passed the authority and version checks.
+	var recoveryID string
+	var failedAt time.Time
+	err = tx.QueryRow(ctx, `SELECT o.id,o.finished_at FROM operations o
+      JOIN dsga_suspension_intents i ON i.operation_id=o.id
+      JOIN operation_steps st ON st.operation_id=o.id AND st.ordinal=0
+      WHERE o.project_id=$1 AND o.resource_type='endpoint' AND o.resource_id=$2
+      AND o.action='suspend_endpoint_dsga_v1' AND o.actor_id=$3 AND o.state='failed'
+      AND o.retryable AND o.error_code='idle_evidence_changed' AND o.finished_at IS NOT NULL
+      AND o.payload->>'vm_uid'=$4 AND o.payload->>'creation_operation_id'=$5
+      AND o.payload->>'branch_id'=$6 AND o.payload->>'project_id'=$1 AND o.payload->>'endpoint_id'=$2
+      AND st.name=$7 AND st.state='failed'
+      AND EXISTS(SELECT 1 FROM operation_steps d WHERE d.operation_id=o.id AND d.ordinal=1
+        AND d.name=$8 AND d.state='queued' AND d.attempts=0)
+      AND NOT EXISTS(SELECT 1 FROM dsga_suspension_retirements r WHERE r.operation_id=o.id)
+      AND NOT EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.operation_id=o.id)
+      FOR UPDATE OF o`, project, endpoint, dsgaIdleActor, p.VMUID, p.CreationOperation, p.BranchID,
+		dsgaSuspensionSteps[0], dsgaSuspensionSteps[1]).Scan(&recoveryID, &failedAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
 	if idle != nil {
+		// A failed live check can itself consume a session. Do not subtract
+		// it or count samples from the previous decision toward recovery.
+		if failedAt.After(updated) {
+			updated = failedAt
+		}
 		if !scaleToZero || idleSeconds != idle.window || p.VMUID != idle.vmUID {
 			return "", errDSGAIdleSuspensionIneligible
 		}
@@ -169,7 +200,7 @@ func (s *server) queueDSGASuspension(ctx context.Context, project, endpoint stri
 	}
 	// A VM has a single suspension operation. A late client may have
 	// invalidated a prior automatic decision before any selection existed.
-	// Reuse only that pre-selection operation and never replace a pending drain.
+	// A frozen target requires the locked recovery decision above.
 	var existing string
 	err = tx.QueryRow(ctx, `UPDATE operations o SET state='queued',finished_at=NULL,
         error_code=NULL,error_message=NULL,lease_owner=NULL,lease_expires_at=NULL
@@ -178,9 +209,9 @@ func (s *server) queueDSGASuspension(ctx context.Context, project, endpoint stri
       AND o.retryable AND o.error_code='idle_evidence_changed'
       AND o.payload->>'vm_uid'=$4 AND o.payload->>'creation_operation_id'=$5
       AND o.payload->>'branch_id'=$6
-      AND NOT EXISTS(SELECT 1 FROM dsga_suspension_intents i WHERE i.operation_id=o.id)
+      AND (o.id=$7 OR NOT EXISTS(SELECT 1 FROM dsga_suspension_intents i WHERE i.operation_id=o.id))
       AND NOT EXISTS(SELECT 1 FROM idempotency_keys k WHERE k.operation_id=o.id)
-      RETURNING o.id`, project, endpoint, dsgaIdleActor, p.VMUID, p.CreationOperation, p.BranchID).Scan(&existing)
+      RETURNING o.id`, project, endpoint, dsgaIdleActor, p.VMUID, p.CreationOperation, p.BranchID, recoveryID).Scan(&existing)
 	if err == nil {
 		if idle == nil {
 			// A deliberate manual request, checked under the same endpoint locks.

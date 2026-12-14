@@ -25,12 +25,54 @@ func TestDSGAServiceProbeWindow(t *testing.T) {
 		t.Fatalf("unexpected projection: %#v", view)
 	}
 	legacy := projectServiceProbe(rows[:1], now, serviceProbePolicy{})
-	if legacy.Freshness != "stale" || legacy.TLSState != "unknown" || legacy.SQLState != "bound_query_succeeded" {
+	if legacy.Freshness != "stale" || legacy.TLSState != "unknown" || legacy.SQLState != "unknown" || legacy.BoundSQLCount != 1 {
 		t.Fatalf("legacy: %#v", legacy)
 	}
 	empty := projectServiceProbe(nil, now, serviceProbePolicy{})
 	if empty.LatestSampleAt != nil || empty.LastBoundSQLAt != nil || empty.Freshness != "no_sample" || empty.SampleCount != 0 || empty.StaleAfterSeconds != 90 || empty.ThresholdSource != "worker_interval_default" {
 		t.Fatalf("empty: %#v", empty)
+	}
+}
+
+func TestDSGAServiceProbeRequiresCurrentGeneration(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	boot := now.Add(-time.Hour)
+	digest := probeGeneration("op", "vm", "runner", "selection", boot)
+	if digest == probeGeneration("op", "vm", "replacement", "selection", boot) ||
+		digest == probeGeneration("op", "vm", "runner", "new-boot", boot) {
+		t.Fatal("sample does not bind the observed Runner and selection")
+	}
+	for _, tc := range []struct {
+		name, op, vm, state, suffix string
+		start                       time.Time
+		success                     bool
+	}{
+		{"current", "op", "vm", "active", ":" + digest, boot, true},
+		{"PG precision", "op", "vm", "active", ":" + digest, boot.Add(999 * time.Nanosecond).In(time.FixedZone("local", 3600)), true},
+		{"legacy", "op", "vm", "active", "", boot, false},
+		{"suspended or unresolved", "", "vm", "active", ":" + digest, boot, false},
+		{"unknown", "op", "vm", "unknown", ":" + digest, boot, false},
+		{"future boot", "op", "vm", "active", ":" + digest, now.Add(time.Second), false},
+		{"new operation", "new", "vm", "active", ":" + digest, boot, false},
+		{"new VM", "op", "new", "active", ":" + digest, boot, false},
+		{"other SQL boot", "op", "vm", "active", ":" + digest, boot.Add(time.Microsecond), false},
+		{"incomplete", "op", "vm", "active", ":" + digest[:64], boot, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := record{"probe_vm": tc.vm, "probe_boot": tc.start, "observed_state": tc.state, "probe_operation": tc.op,
+				"sampled_at": now, "probe_stage": "sql_bound_verified_tls" + tc.suffix}
+			v := checkedProbeHistory([]record{item}, now, serviceProbePolicy{})
+			if (v.SQLState == "bound_query_succeeded") != tc.success || (v.TLSState == "verified") != tc.success ||
+				v.BoundSQLCount != 1 || v.PublicClientState != "not_collected" || !v.LastBoundSQLAt.Equal(now) {
+				t.Fatalf("unexpected projection: %#v", v)
+			}
+			for _, rows := range [][]record{{item, item}, {item, {"sampled_at": now.Add(time.Second), "probe_stage": "source_unavailable"}}} {
+				rejected := checkedProbeHistory(rows, now.Add(time.Second), serviceProbePolicy{})
+				if rejected.SQLState != "unknown" || rejected.TLSState != "unknown" || !rejected.LastBoundSQLAt.Equal(now) {
+					t.Fatalf("ambiguous or rejected evidence: %#v", rejected)
+				}
+			}
+		})
 	}
 }
 

@@ -852,7 +852,8 @@ func (s *server) swagger(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	if _, ok := s.requireEndpoint(w, r); !ok {
+	endpoint, ok := s.requireEndpoint(w, r)
+	if !ok {
 		return
 	}
 	periods := map[string]time.Duration{"15m": 15 * time.Minute, "1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour}
@@ -866,14 +867,38 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cutoff := time.Now().UTC()
-	items, err := s.many(r.Context(), `SELECT endpoint_id,sampled_at,observed_state,cpu_allocated_milli,cpu_used_milli,
+	// Resolve the authorized endpoint and its current generation in the same
+	// snapshot as the history. Never call a running Compute from a metrics GET.
+	items, err := s.many(r.Context(), `WITH target AS MATERIALIZED (
+ SELECT id,project_id,branch_id,state,updated_at,version,dsga_runtime_operation_id
+ FROM endpoints WHERE id=$1 AND project_id=$4 AND deleted_at IS NULL
+ ), generation AS MATERIALIZED (
+ SELECT o.id AS operation,b.vm_uid,e.updated_at,count(*) OVER () AS candidates
+ FROM target e JOIN operations o ON o.project_id=e.project_id AND o.payload->>'endpoint_id'=e.id
+ JOIN dsga_creation_bindings b ON b.operation_id=o.id
+ WHERE e.state='active' AND e.version=$5 AND o.state='succeeded' AND o.payload->>'branch_id'=e.branch_id
+ AND ((e.dsga_runtime_operation_id=o.id AND o.action='resume_endpoint_dsga_v1') OR
+ (e.dsga_runtime_operation_id IS NULL AND o.action IN ('create_project_dsga_v1','create_endpoint_dsga_v1','create_branch_dsga_v1')))
+ AND NOT EXISTS(SELECT 1 FROM metric_samples future WHERE future.endpoint_id=e.id AND future.sampled_at>$3)
+ AND NOT EXISTS(SELECT 1 FROM operations s WHERE s.project_id=e.project_id AND s.resource_id=e.id
+ AND s.action='suspend_endpoint_dsga_v1' AND s.payload->>'vm_uid'=b.vm_uid
+ AND (s.state IN ('queued','running','retry_wait') OR EXISTS(
+ SELECT 1 FROM dsga_suspension_intents i WHERE i.operation_id=s.id)))
+ )
+ SELECT endpoint_id,sampled_at,observed_state,cpu_allocated_milli,cpu_used_milli,
         memory_allocated_mib,memory_used_mib,connections,active_connections,idle_connections,database_size_bytes,
         deadlocks_total,rows_inserted_total,rows_updated_total,rows_deleted_total,errors,
+        dsga_vm_uid AS probe_vm,dsga_pg_started_at AS probe_boot,g.operation AS probe_operation,
         COALESCE(dsga_probe_stage, CASE
           WHEN dsga_vm_uid IS NOT NULL AND dsga_pg_started_at IS NOT NULL AND dsga_pg_sessions IS NOT NULL AND connections IS NOT NULL
            AND NOT (errors ? 'postgres') THEN 'sql_bound'
           WHEN errors->>'postgres'='dsga_observation_unavailable' THEN 'source_unavailable' END) AS probe_stage
-        FROM metric_samples WHERE endpoint_id=$1 AND sampled_at > $2 AND sampled_at <= $3 ORDER BY sampled_at`, r.PathValue("endpoint"), cutoff.Add(-window), cutoff)
+        FROM metric_samples m JOIN target t ON t.id=m.endpoint_id
+        LEFT JOIN generation g ON g.candidates=1 AND g.vm_uid=m.dsga_vm_uid AND g.updated_at<=m.sampled_at
+         AND m.sampled_at<=statement_timestamp() AND m.connections IS NOT NULL AND m.dsga_pg_sessions IS NOT NULL
+         AND NOT (m.errors ? 'postgres')
+        WHERE m.endpoint_id=$1 AND sampled_at > $2 AND sampled_at <= $3 ORDER BY sampled_at`,
+		r.PathValue("endpoint"), cutoff.Add(-window), cutoff, r.PathValue("project"), endpoint["version"])
 	if err != nil {
 		fail(w, r, 503, "metadata_unavailable", "Could not load metrics")
 		return
@@ -887,9 +912,12 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 			fresh = seconds <= 90
 		}
 	}
-	serviceProbe := projectServiceProbe(items, cutoff, s.serviceProbePolicy)
+	serviceProbe := checkedProbeHistory(items, cutoff, s.serviceProbePolicy)
 	for _, item := range items {
 		delete(item, "probe_stage")
+		delete(item, "probe_vm")
+		delete(item, "probe_boot")
+		delete(item, "probe_operation")
 	}
 	jsonResponse(w, 200, map[string]any{"endpoint_id": r.PathValue("endpoint"), "period": period, "service_probe": serviceProbe,
 		"sample_interval_seconds": int(monitorSampleInterval / time.Second), "retention_days": 7, "sample_count": len(items), "latest_age_seconds": age, "fresh": fresh,

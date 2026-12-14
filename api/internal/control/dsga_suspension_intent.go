@@ -139,6 +139,22 @@ func (s *server) dsgaSuspensionIntent(ctx context.Context, id, worker string, p 
 	return intent, tx.Commit(ctx)
 }
 
+// Only an exact readback of the persisted target may skip SQL. A changed
+// selection or a replacement ConfigMap cannot inherit an old decision.
+func (in dsgaSuspensionIntent) published(cm *core.ConfigMap, current runtimeselection.Selection) (bool, error) {
+	if cm == nil || cm.UID == "" || string(cm.UID) != in.Selection.SelectionUID || current.Instance != in.Selection.Next.Instance {
+		return false, errDSGACreationIdentity
+	}
+	digest := current.Digest()
+	if digest == in.Selection.Next.Digest() {
+		return true, nil
+	}
+	if digest != in.Selection.PreviousSHA256 {
+		return false, errDSGACreationIdentity
+	}
+	return false, nil
+}
+
 // A retry after a lost PUT reply reads the immutable intent first and uses the
 // original selection generation. It cannot capture a subsequent PG boot.
 func (s *server) selectDSGASuspension(ctx context.Context, id, worker string, p dsgaSuspensionPayload, e *dsgaEndpointRuntime) (dsgaSuspensionIntent, error) {
@@ -170,7 +186,14 @@ func (s *server) selectDSGASuspension(ctx context.Context, id, worker string, p 
 	}
 	// A new automatic drain requires current SQL evidence. Once selection has
 	// reached the Owner, retries must reconcile it even when admission is closed.
-	if freeze || current.Digest() != intent.Selection.Next.Digest() {
+	published := false
+	if !freeze {
+		published, err = intent.published(cm, current)
+		if err != nil {
+			return empty, err
+		}
+	}
+	if !published {
 		release, err := s.recheckAutomaticSuspension(ctx, id, worker, p)
 		if err != nil {
 			return empty, err
