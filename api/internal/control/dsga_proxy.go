@@ -202,6 +202,7 @@ func dsgaOwnerLeaseFresh(lease *coordination.Lease, now time.Time) bool {
 }
 
 func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	w.Header().Set("Cache-Control", "no-store")
 	deny := func(code int) { http.Error(w, "DSGA management request rejected", code) }
 	execution, known := false, true
@@ -248,16 +249,25 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 入站body必须在10秒内读完；POST最多16KiB，GET不接受body。令牌/
 	// 内部错误不进入响应/日志，不转发任何调用方的连接、重试或目标头。
 	controller := http.NewResponseController(w)
-	if controller.SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
+	window, status := dsgaInboundReadWindow(r, started)
+	if status != 0 {
+		deny(status)
+		return
+	}
+	bodyEnd := time.Now().Add(10 * time.Second)
+	if !window.end.IsZero() && window.end.Before(bodyEnd) {
+		bodyEnd = window.end
+	}
+	if controller.SetReadDeadline(bodyEnd) != nil {
 		deny(http.StatusServiceUnavailable)
 		return
 	}
 	defer r.Body.Close()
-	limit := int64(16 * 1024)
+	requestLimit := int64(16 * 1024)
 	if scopedPrewarm {
-		limit = dsgaPrewarmScopedStartLimit
+		requestLimit = dsgaPrewarmScopedStartLimit
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, requestLimit))
 	if err != nil {
 		deny(http.StatusRequestEntityTooLarge)
 		return
@@ -274,7 +284,12 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	// 预检仍受原 10 秒约束，不能在读完入站请求后重新获得一轮调用时间。
+	end := time.Now().Add(90 * time.Second)
+	if !window.end.IsZero() && window.end.Before(end) {
+		end = window.end
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), end)
 	defer cancel()
 	preflight, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
@@ -381,6 +396,20 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	observerStart := time.Now()
+	if !window.end.IsZero() {
+		bound, release, ok := window.bind(request, observerStart, client.Timeout)
+		if !ok {
+			cause := ctx.Err()
+			if cause == nil {
+				cause = context.DeadlineExceeded
+			}
+			logDSGAObserverRead(r.Method, r.URL.Path, "round_trip", 0, started, cause)
+			deny(http.StatusGatewayTimeout)
+			return
+		}
+		defer release()
+		request = bound
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		logDSGAObserverRead(r.Method, r.URL.Path, "round_trip", 0, observerStart, err)
@@ -389,16 +418,59 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer response.Body.Close()
 	media, _, err = mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || response.Header.Get("Content-Encoding") != "" || response.StatusCode < 200 || response.StatusCode >= 300 && response.StatusCode < 400 {
+	if (!window.end.IsZero() && (len(response.Header.Values("Content-Type")) != 1 ||
+		len(response.Header.Values("Content-Encoding")) != 0)) || err != nil || media != "application/json" ||
+		response.Header.Get("Content-Encoding") != "" || response.StatusCode < 200 || response.StatusCode >= 300 && response.StatusCode < 400 {
 		logDSGAObserverRead(r.Method, r.URL.Path, "headers", response.StatusCode, observerStart, err)
+		if !window.end.IsZero() {
+			deny(http.StatusConflict)
+			return
+		}
 		deny(http.StatusBadGateway)
 		return
 	}
-	result, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil || len(result) > 1<<20 || !json.Valid(result) {
+	responseLimit := 1 << 20
+	if !window.end.IsZero() {
+		// Root 已拒绝的读取不再等正文。等待另一次 I/O 可能把原 409 变成
+		// 502，进而改变 Owner 的临时故障判断。仅传状态和固定拒绝内容。
+		status := response.StatusCode
+		if status >= 400 && status <= 599 && status != http.StatusBadGateway &&
+			status != http.StatusServiceUnavailable && status != http.StatusGatewayTimeout {
+			logDSGAObserverRead(r.Method, r.URL.Path, "upstream_status", status, observerStart, nil)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"error":"resource_unconfirmed","vm_shrink_permit":false}`)
+			return
+		}
+		// 只有这两个配对 GET 使用与 Guest 和 SDK 相同的响应上限。
+		responseLimit = 32 * 1024
+		if (status != http.StatusOK && status < 400) || status > 599 || response.ContentLength > int64(responseLimit) {
+			logDSGAObserverRead(r.Method, r.URL.Path, "headers", status, observerStart, nil)
+			deny(http.StatusConflict)
+			return
+		}
+	}
+	result, err := io.ReadAll(io.LimitReader(response.Body, int64(responseLimit)+1))
+	if err != nil || len(result) > responseLimit || !json.Valid(result) {
 		logDSGAObserverRead(r.Method, r.URL.Path, "body", response.StatusCode, observerStart, err)
+		if !window.end.IsZero() && (err == nil || len(result) > responseLimit) {
+			deny(http.StatusConflict)
+			return
+		}
 		deny(http.StatusBadGateway)
 		return
+	}
+	// 超时后返回的成功快照不能再用于下一次审计。已有的拒绝状态原样返回。
+	if !window.end.IsZero() && response.StatusCode >= 200 && response.StatusCode < 300 {
+		deadline, limited := request.Context().Deadline()
+		if cause := request.Context().Err(); cause != nil || (limited && !time.Now().Before(deadline)) {
+			if cause == nil {
+				cause = context.DeadlineExceeded
+			}
+			logDSGAObserverRead(r.Method, r.URL.Path, "body", response.StatusCode, observerStart, cause)
+			deny(http.StatusGatewayTimeout)
+			return
+		}
 	}
 	if response.StatusCode >= 500 && response.StatusCode < 600 {
 		logDSGAObserverRead(r.Method, r.URL.Path, "upstream_status", response.StatusCode, observerStart, nil)

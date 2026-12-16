@@ -285,3 +285,55 @@ func TestDSGAQualifierDiagnosticAttemptProtocol(t *testing.T) {
 		t.Fatal("issuer terminal stage lost")
 	}
 }
+
+func TestDSGAQualifierHugeBootTerminalContract(t *testing.T) {
+	const stage = "collection_gather_guest_huge_root"
+	const reason = "guest_huge_physical_source_required"
+	const attempt = "qualification collection attempt failed stage=gather_guest_huge_root reason=" + reason + "\r\n"
+	const prefix = "qualification not issued stage=" + stage + " reason=" + reason
+	const legacy = prefix + "; preserve original input and any unconfirmed protected object"
+	const end = "; preserve all originals"
+	const terminal = prefix + " detail=owner_boot" + end
+	for _, code := range []string{"root_boot", "owner_instance", "owner_boot", "journal_instance", "journal_boot", "binding_guard", "owner_transition", "refresh_invalid", "refresh_stale", "refresh_identity", "refresh_binding"} {
+		line := prefix + " detail=" + code + end
+		if len(line) > len(legacy) {
+			t.Fatal("diagnostic log budget grew")
+		}
+		for _, raw := range []string{legacy, attempt + legacy, line, attempt + line + "\r\n"} {
+			if s, r, ok := parseQualifierDiagnostic(raw); !ok || s != stage || r != reason {
+				t.Fatal("terminal classification changed", code)
+			}
+		}
+	}
+	for _, raw := range []string{
+		prefix + " detail=" + end, prefix + " detail=unknown" + end,
+		prefix + " detail=owner_boot detail=owner_boot" + end,
+		prefix + " detail=owner_boot; preserve original input and any unconfirmed protected object",
+		strings.Replace(terminal, stage, "collection_gather_guest_root", 1),
+		strings.Replace(terminal, reason, "unconfirmed", 1),
+		strings.Replace(attempt, reason, "agent_original_journal_unconfirmed", 1) + terminal,
+		strings.Replace(attempt, "guest_huge_root", "guest_root", 1) + terminal,
+		strings.Replace(attempt, "\r\n", " detail=owner_boot\n", 1) + terminal,
+		attempt + attempt + terminal, terminal + "\nextra", terminal + " ", terminal + "\n\n",
+		strings.Repeat("x", qualifierDiagnosticLogLimit-len(terminal)) + terminal,
+	} {
+		if _, _, ok := parseQualifierDiagnostic(raw); ok {
+			t.Fatal("malformed detail accepted")
+		}
+	}
+	job, pod := qualifierDiagnosticFixture()
+	pod.Status.ContainerStatuses[0].State.Terminated.Message = attempt + terminal
+	_, err := waitDSGAQualification(context.Background(), fake.NewSimpleClientset(job, pod), job, job)
+	var failure *qualificationFailureError
+	if !errors.Is(err, errDSGAQualificationJobFailed) || !errors.As(err, &failure) {
+		t.Fatal("lost terminal error")
+	}
+	f := failure.fact
+	if f.JobUID != job.UID || f.PodUID != pod.UID || f.Evidence != "qualifier_termination" || f.Stage != stage || f.Reason != reason || !f.valid() {
+		t.Fatal("lost original identity or hard failure")
+	}
+	public, err := json.Marshal(f.qualificationFailureView)
+	if err != nil || strings.Contains(string(public), "owner_boot") || strings.Contains(string(public), "detail") {
+		t.Fatal("terminal-only detail persisted")
+	}
+}

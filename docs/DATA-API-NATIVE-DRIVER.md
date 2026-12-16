@@ -200,6 +200,28 @@ Both modes match the original subject, organization, timeline, order contents
 and checksum. Keep the same fixture and specify separate `NEON_E2E_ARTIFACTS`
 directories when retaining multiple attempts.
 
+Before a new POST following an empty result, the client rechecks the original
+project, branch timeline, writer, Auth and Data API. It also rechecks them
+after the final GET, including when the order was already present. The receipt
+binds the order checksum to the HTTPS origin, registered PostgreSQL version,
+issuer and both service generations. These observations cannot exclude a
+switch and reversal between reads. The database row checksum is unchanged.
+
+If a POST may already have reached the server, keep its receipt and use
+`readback` with the original fixture. Set the optional `expected_binding_sha256`
+to the earlier `binding.binding_sha256` when available. A different binding
+stops the attempt before any order request. An absent order, interrupted
+read or changed scope leaves the outcome unresolved. Preserve the original
+events and reconcile the attempt before considering a new write.
+
+A fixture with a prior binding always uses readback for an order request,
+even if the caller selected create. An empty GET leaves that attempt unresolved.
+A Playwright retry or repeat of create without a prior binding stops before
+accessing the order. The receipt records the requested mode, the effective
+mode when selected, the retry count and the repeat index. A separate new run
+cannot infer a prior submission if its fixture omits the previous binding.
+Keep the original receipt and choose readback after an uncertain submission.
+
 `retained-order.json` records the scope, the subject hash and observed service
 configuration. Each application read and submission gets its own UTC interval,
 HTTP status and client request ID. A confirmed request ID appears only when

@@ -171,6 +171,11 @@
         "resources": {
           "type": "object",
           "additionalProperties": true
+        },
+        "computeStartupTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
         }
       },
       "additionalProperties": false
@@ -423,6 +428,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean"},
+        "credentialNamespace": {"type": "string", "maxLength": 63, "pattern": "^(?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)?$"},
         "subscriptionLimit": {"type": "integer", "minimum": 0},
         "sourceLimit": {"type": "integer", "minimum": 0}
       },

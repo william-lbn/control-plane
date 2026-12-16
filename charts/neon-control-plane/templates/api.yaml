@@ -76,6 +76,9 @@ spec:
             {{- end }}
             {{- include "neonControl.providerEnv" (dict "root" . "private" false) | nindent 12 }}
             - {name: NEON_CONTROL_PROCESS_ROLE, value: {{ ternary "api" "all" .Values.worker.enabled | quote }}}
+            {{- if not .Values.worker.enabled }}
+            - {name: NEON_DSGA_COMPUTE_STARTUP_TIMEOUT_SECONDS, value: {{ .Values.worker.computeStartupTimeoutSeconds | int64 | quote }}}
+            {{- end }}
             - {name: NEON_V2_BIND, value: ':8788'}
             - {name: NEON_V2_SQL_HISTORY_ENABLED, value: {{ .Values.sqlHistory.enabled | quote }}}
             - {name: NEON_V2_ADMIN_PASSWORD_FILE, value: /run/neon-secrets/admin-password}

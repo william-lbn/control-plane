@@ -171,6 +171,19 @@ func TestDSGAQualificationRetryUsesExactGuestRootPrepublicationFailure(t *testin
 	if err != nil || got != (dsgaQualificationRetry{JobUID: job.UID, PodUID: pod.UID, VMUID: vm, NextJob: next}) {
 		t.Fatalf("original pre-publication failure rejected: %+v %v", got, err)
 	}
+	// A running image rules out the no-execution fallback. Neither a
+	// recognized hard rejection nor a legacy reader's opaque failure can retry.
+	for _, view := range []qualificationFailureView{
+		{"collection_gather_guest_huge_root", "guest_huge_physical_source_required", "qualifier_log"},
+		{"collection_gather_guest_huge_root", "guest_huge_physical_source_required", "qualifier_termination"},
+		{"qualification_job", "job_failed", "detail_unavailable"},
+	} {
+		rejected := fact
+		rejected.qualificationFailureView = view
+		if _, err := checkDSGAQualificationRetry(t.Context(), fake.NewSimpleClientset(pod), ns, vm, job, next, rejected); !errors.Is(err, errDSGAQualificationUnconfirmed) {
+			t.Errorf("hard or unrecognized HugeTLB failure retried: %s", view.Evidence)
+		}
+	}
 	for _, reason := range []string{"root_discovery_owner_unavailable", "root_resource_busy", "root_resource_service_unavailable"} {
 		nextFact := fact
 		nextFact.Reason = reason

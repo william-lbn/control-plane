@@ -88,6 +88,7 @@ spec:
           env:
             {{- include "neonControl.providerEnv" (dict "root" . "private" true) | nindent 12 }}
             - {name: NEON_CONTROL_PROCESS_ROLE, value: worker}
+            - {name: NEON_DSGA_COMPUTE_STARTUP_TIMEOUT_SECONDS, value: {{ .Values.worker.computeStartupTimeoutSeconds | int64 | quote }}}
             - {name: NEON_WORKER_BIND, value: ':8789'}
             {{- with .Values.branchRelayCertificates }}
             - {name: NEON_BRANCH_RELAY_SERVER_ISSUER, value: {{ .issuerName | quote }}}

@@ -122,6 +122,24 @@ func parseQualifierDiagnostic(raw string) (stage, reason string, ok bool) {
 	if !ok {
 		return "", "", false
 	}
+	// The qualifier may identify a single hard HugeTLB check on the terminal
+	// line. Keep detail in the original Job log only. Match the entire
+	// extension before applying the unchanged stage/reason transcript checks.
+	const failure = "collection_gather_guest_huge_root reason=guest_huge_physical_source_required"
+	if tail, found := strings.CutPrefix(line, prefix+failure+" detail="); found {
+		code, preserved := strings.CutSuffix(tail, "; preserve all originals")
+		if !preserved {
+			return "", "", false
+		}
+		switch code {
+		case "root_boot", "owner_instance", "owner_boot", "journal_instance", "journal_boot",
+			"binding_guard", "owner_transition", "refresh_invalid", "refresh_stale",
+			"refresh_identity", "refresh_binding":
+			line = prefix + failure + suffix
+		default:
+			return "", "", false
+		}
+	}
 	if !strings.HasPrefix(line, prefix) || !strings.HasSuffix(line, suffix) {
 		return "", "", false
 	}

@@ -2,8 +2,11 @@ import { expect, test, type APIRequestContext } from '@playwright/test';
 import assert from 'node:assert/strict';
 import {
   branchScope,
+  hash,
+  orderBinding,
   orderScope,
   originalOrder,
+  resolveOrderMode,
   verifyOrder,
   type OrderFixture,
 } from './retained-order';
@@ -20,15 +23,17 @@ test('C3 retained order on the original authorized branch', async ({
   test.skip(!file, 'Original site and branch fixture required');
   const fixture: OrderFixture = JSON.parse(await readFile(file!, 'utf8'));
   const scope = branchScope(fixture);
-  const mode = process.env.NEON_C3_ORDER_MODE ?? 'observe';
+  const requestedMode = process.env.NEON_C3_ORDER_MODE ?? 'observe';
   assert(
-    ['observe', 'create', 'readback'].includes(mode) && baseURL === fixture.origin,
+    ['observe', 'create', 'readback'].includes(requestedMode) && baseURL === fixture.origin,
     'Expected original HTTPS origin and explicit supported mode',
   );
   const events: Record<string, unknown>[] = [];
   const report: Record<string, unknown> = {
     scope,
-    mode,
+    requested_mode: requestedMode,
+    retry: testInfo.retry,
+    repeat_each_index: testInfo.repeatEachIndex,
     result: 'incomplete',
     overall_c3: 'not_verified',
     source: 'managed_auth_application_data_api',
@@ -61,27 +66,38 @@ test('C3 retained order on the original authorized branch', async ({
     return response.json();
   }
   try {
+    const mode = resolveOrderMode(requestedMode, testInfo, fixture.expected_binding_sha256);
+    report.mode = mode;
     const operator = await client(fixture.console_state);
     const proj = '/api/v1/projects/' + scope.project_id;
     const branch = proj + '/branches/' + scope.branch_id;
-    const project = await read(operator, proj),
-      original = await read(operator, branch),
-      writer = await read(operator, proj + '/endpoints/' + scope.writer_id);
-    assert(
-      project.id === scope.project_id &&
-        project.org_id === scope.org_id &&
-        original.id === scope.branch_id &&
-        original.project_id === project.id &&
-        original.timeline_id === fixture.timeline_id &&
-        writer.id === scope.writer_id &&
-        writer.branch_id === original.id &&
-        writer.project_id === project.id &&
-        writer.endpoint_type === 'read_write',
-      'Current scope differs from the original organization, branch timeline or writer',
-    );
-    const auth = await read(operator, branch + '/auth'),
-      data = await read(operator, branch + '/data-api'),
-      storage = await read(operator, branch + '/storage');
+    async function snapshot() {
+      const project = await read(operator, proj),
+        original = await read(operator, branch),
+        writer = await read(operator, proj + '/endpoints/' + scope.writer_id);
+      assert(
+        project.id === scope.project_id &&
+          project.org_id === scope.org_id &&
+          original.id === scope.branch_id &&
+          original.project_id === project.id &&
+          original.timeline_id === fixture.timeline_id &&
+          writer.id === scope.writer_id &&
+          writer.branch_id === original.id &&
+          writer.project_id === project.id &&
+          writer.endpoint_type === 'read_write',
+        'Current scope differs from the original organization, branch timeline or writer',
+      );
+      const auth = await read(operator, branch + '/auth'),
+        data = await read(operator, branch + '/data-api');
+      assert(
+        Number.isSafeInteger(project.postgres_version) && project.postgres_version > 0,
+        'Missing project PostgreSQL version',
+      );
+      return { auth, data, version: project.postgres_version };
+    }
+    const initial = await snapshot();
+    const { auth, data } = initial;
+    const storage = await read(operator, branch + '/storage');
     const functions = await read(operator, branch + '/functions?limit=1'),
       realtime = await read(operator, branch + '/realtime/sources');
     assert(
@@ -99,6 +115,8 @@ test('C3 retained order on the original authorized branch', async ({
       ].every((x) => typeof x === 'boolean'),
       'Missing site driver evidence',
     );
+    report.origin_sha256 = hash(fixture.origin);
+    report.project_postgres_version = initial.version;
     report.services = {
       auth: { driver: auth.driver_enabled, state: auth.state },
       data_api: { driver: data.driver_enabled, state: data.state },
@@ -111,19 +129,26 @@ test('C3 retained order on the original authorized branch', async ({
       return;
     }
     report.scope = orderScope(fixture);
-    assert(
-      auth.driver_enabled &&
-        data.driver_enabled &&
-        auth.state === 'active' &&
-        data.state === 'active' &&
-        auth.endpoint_id === scope.writer_id &&
-        data.endpoint_id === scope.writer_id &&
-        auth.audience === scope.branch_id &&
-        data.spec?.issuer === auth.issuer &&
-        data.spec?.audience === scope.branch_id &&
-        data.spec?.schema === fixture.schema,
-      'Original Managed Auth and Data API must be enabled and active on the same writer, issuer, audience and schema',
-    );
+    function bind({ version, auth, data }: typeof initial) {
+      assert(
+        auth.branch_id === scope.branch_id &&
+          data.branch_id === scope.branch_id &&
+          auth.driver_enabled === true &&
+          data.driver_enabled === true &&
+          auth.state === 'active' &&
+          data.state === 'active' &&
+          auth.endpoint_id === scope.writer_id &&
+          data.endpoint_id === scope.writer_id &&
+          auth.audience === scope.branch_id &&
+          data.spec?.issuer === auth.issuer &&
+          data.spec?.audience === scope.branch_id &&
+          data.spec?.schema === fixture.schema,
+        'Original Auth and Data API must share the active writer, issuer, audience and schema',
+      );
+      return orderBinding(fixture, version, auth.issuer, auth.generation, data.generation);
+    }
+    const binding = bind(initial);
+    report.binding = binding;
     assert(
       fixture.app_state && fixture.app_state !== fixture.console_state,
       'Separate original application session required',
@@ -158,6 +183,7 @@ test('C3 retained order on the original authorized branch', async ({
       const requestId = randomUUID();
       const event: Record<string, unknown> = {
         step,
+        binding_sha256: binding.binding_sha256,
         client_request_id: requestId,
         started_at: new Date().toISOString(),
       };
@@ -183,7 +209,9 @@ test('C3 retained order on the original authorized branch', async ({
       await save();
       return resp;
     }
-    report.action = await verifyOrder(mode === 'create' ? 'create' : 'readback', order, {
+    report.action = await verifyOrder(mode, order, {
+      binding: binding.binding_sha256,
+      currentBinding: async () => bind(await snapshot()).binding_sha256,
       read: async (phase) => {
         const response = await appRequest(phase);
         assert(response.status() === 200, `Order read returned ${response.status()}`);
