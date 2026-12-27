@@ -214,6 +214,8 @@ github.com/william-lbn/autoscaling v0.0.0-20261210085513-91cf5e1c10b5 h1:7yB58Vs
 github.com/william-lbn/autoscaling v0.0.0-20261210085513-91cf5e1c10b5/go.mod h1:5qW3EK3EXET9Tg0MQLNpUnvqE42xJ7iXytCBbD3BOHI=
 github.com/william-lbn/autoscaling v0.0.0-20261211103404-451797e794fd h1:L16vNMI75LjmqptayEpCzigGot+BXjX8Gf3xyHAn9n8=
 github.com/william-lbn/autoscaling v0.0.0-20261211103404-451797e794fd/go.mod h1:5qW3EK3EXET9Tg0MQLNpUnvqE42xJ7iXytCBbD3BOHI=
+github.com/william-lbn/autoscaling v0.0.0-20261226163956-a0a3339ffdf3 h1:RjGf7hw8XVIVvcevIpj3nWjYjFS29ltQHB09LGWxR/k=
+github.com/william-lbn/autoscaling v0.0.0-20261226163956-a0a3339ffdf3/go.mod h1:5qW3EK3EXET9Tg0MQLNpUnvqE42xJ7iXytCBbD3BOHI=
 github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
 github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
 github.com/xdg-go/stringprep v1.0.4 h1:XLI/Ng3O1Atzq0oBs3TWm+5ZVgkq2aqdlvP9JtoZ6c8=

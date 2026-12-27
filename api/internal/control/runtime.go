@@ -164,6 +164,7 @@ func (s *server) runLeaderControllers(ctx context.Context, role processRole, sta
 		return err
 	}
 	start(s.runWorker)
+	start(s.runManualDSGAPrewarmWorker)
 	if realtimeSources > 0 {
 		start(func(ctx context.Context) { s.runRealtimeSources(ctx, realtimeSources) })
 	}

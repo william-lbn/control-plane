@@ -29,6 +29,32 @@ func TestDSGAPrewarmGatewayBindsExactOwnerCheckpoint(t *testing.T) {
 		return raw
 	}
 	body := encode(intent)
+	t.Run("result only accompanies an original exit", func(t *testing.T) {
+		original := checkpoint
+		original.Phase = "local_exited"
+		legacy := string(encode(original))
+		valid := func(raw string) bool {
+			return validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmStatusPath, body, cl, state, raw)
+		}
+		if strings.Contains(legacy, "result") || !valid(legacy) {
+			t.Fatal("legacy checkpoint changed")
+		}
+		original.Result = dsgapi.PrewarmResult{Outcome: "completed", TotalPages: 1, InstalledPages: 1, AcknowledgedKnown: true, AcknowledgedPages: 1}
+		frozen := string(encode(original))
+		if !valid(frozen) || validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmPath, body, cl, state, frozen) {
+			t.Fatal("unexpected dispatch or read authority")
+		}
+		for _, bad := range []string{
+			strings.Replace(frozen, "local_exited", "running", 1),
+			strings.Replace(frozen, `"installed_pages":1`, `"installed_pages":2`, 1),
+			strings.Replace(frozen, `"installed_pages":1,`, "", 1),
+			strings.Replace(frozen, `"installed_pages":1`, `"installed_pages":1,"installed_pages":1`, 1),
+		} {
+			if bad == frozen || valid(bad) {
+				t.Fatal("accepted malformed exit checkpoint")
+			}
+		}
+	})
 	if !validDSGAPrewarmProxy(http.MethodGet, dsgaPrewarmPath, nil, cl, state, "") ||
 		!validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmPath, body, cl, state, string(encode(checkpoint))) ||
 		validDSGAPrewarmProxy(http.MethodPost, dsgaPrewarmProviderPlanPath, body, cl, state, string(encode(checkpoint))) {
@@ -107,5 +133,29 @@ func TestDSGAScopedPrewarmGatewayRequiresOriginalWireCheckpoint(t *testing.T) {
 	checkpoint.ProviderBodySHA = ""
 	if valid(dsgaPrewarmScopedStartPath, body) {
 		t.Fatal("partial credential authority was accepted")
+	}
+}
+
+func TestPrewarmResultNegotiationOnlyForOriginalReads(t *testing.T) {
+	const header = "X-Neon-Prewarm-Result"
+	for _, path := range []string{dsgaPrewarmStatusPath, dsgaPrewarmCancelPath, dsgaPrewarmPath, dsgaPrewarmProviderPlanPath, dsgaPrewarmScopedStartPath, "/other"} {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			for _, values := range [][]string{nil, {"1"}, {"1", "1"}, {"1, 1"}, {"0"}, {"2"}} {
+				req, err := http.NewRequest(method, path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range values {
+					req.Header.Add(header, v)
+				}
+				req.Header.Set("X-Foreign-Option", "drop")
+				dst := make(http.Header)
+				forwardPrewarmResultVersion(dst, req)
+				want := method == http.MethodPost && (path == dsgaPrewarmStatusPath || path == dsgaPrewarmCancelPath) && len(values) == 1 && values[0] == "1"
+				if want != (dst.Get(header) == "1") || dst.Get("X-Foreign-Option") != "" || len(dst.Values(header)) > 1 {
+					t.Fatalf("forwarded option on %s %s %v", method, path, values)
+				}
+			}
+		}
 	}
 }

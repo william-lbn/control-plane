@@ -16,9 +16,9 @@ import (
 )
 
 type dsgaPrewarmSecretRef struct {
-	Namespace string
-	Name      string
-	UID       string
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
 }
 
 func (r dsgaPrewarmSecretRef) valid() bool {
@@ -35,13 +35,13 @@ func (r dsgaPrewarmSecretRef) matches(secret *core.Secret) bool {
 // This profile comes from the trusted Worker deployment and its immutable site configuration.
 // The caller must resolve the original Pageserver node to this profile before querying its shard.
 type dsgaPrewarmProviderSite struct {
-	ClusterDomain  string
-	ServiceName    string
-	ServiceUID     string
-	PageStreamPort uint16
-	ManagementPort uint16
-	Management     dsgaPrewarmSecretRef
-	WorkerIssuer   dsgaPrewarmSecretRef
+	ClusterDomain  string               `json:"cluster_domain"`
+	ServiceName    string               `json:"service_name"`
+	ServiceUID     string               `json:"service_uid"`
+	PageStreamPort uint16               `json:"pagestream_port"`
+	ManagementPort uint16               `json:"management_port"`
+	Management     dsgaPrewarmSecretRef `json:"management"`
+	WorkerIssuer   dsgaPrewarmSecretRef `json:"worker_issuer"`
 }
 
 func (p dsgaPrewarmProviderSite) valid(namespace string) bool {

@@ -30,12 +30,23 @@ type dsgaPrewarmIntent struct {
 }
 
 type dsgaPrewarmCheckpoint struct {
-	ProtocolVersion uint32            `json:"protocol_version"`
-	Incarnation     string            `json:"incarnation"`
-	Intent          dsgaPrewarmIntent `json:"intent"`
-	Phase           string            `json:"phase"`
-	ProviderPlanSHA string            `json:"provider_plan_sha256,omitempty"`
-	ProviderBodySHA string            `json:"provider_request_sha256,omitempty"`
+	ProtocolVersion uint32               `json:"protocol_version"`
+	Incarnation     string               `json:"incarnation"`
+	Intent          dsgaPrewarmIntent    `json:"intent"`
+	Phase           string               `json:"phase"`
+	ProviderPlanSHA string               `json:"provider_plan_sha256,omitempty"`
+	Result          dsgapi.PrewarmResult `json:"result,omitempty,omitzero"`
+	ProviderBodySHA string               `json:"provider_request_sha256,omitempty"`
+}
+
+// 仅转交读结果协议的明确协商。旧调用者继续接收严格的原结构。
+func forwardPrewarmResultVersion(dst http.Header, r *http.Request) {
+	const header = "X-Neon-Prewarm-Result"
+	if r.Method == http.MethodPost && (r.URL.Path == dsgaPrewarmStatusPath || r.URL.Path == dsgaPrewarmCancelPath) {
+		if values := r.Header.Values(header); len(values) == 1 && values[0] == "1" {
+			dst.Set(header, "1")
+		}
+	}
 }
 
 func isDSGAPrewarmPath(path string) bool {
@@ -134,6 +145,12 @@ func validDSGAPrewarmProxy(method, path string, raw []byte, claims dsgaProxyClai
 			return false
 		}
 		fields = append(fields, "provider_plan_sha256", "provider_request_sha256")
+	}
+	if record.Result != (dsgapi.PrewarmResult{}) {
+		if record.Phase != "local_exited" || record.Result.Validate() != nil {
+			return false
+		}
+		fields = append(fields, "result")
 	}
 	object, err := dsgaArrayExactObject([]byte(checkpoint), fields...)
 	if err != nil || !decodeDSGAPrewarmIntent(object["intent"], &record.Intent) {

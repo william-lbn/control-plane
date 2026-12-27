@@ -25,7 +25,11 @@ function json(response, value, status = 200, headers = {}) { response.writeHead(
 test('Catalog covers the exact API once and cursors bind filter and source', () => {
   // Keep the catalog count synchronized with the current complete API surface.
   // This is a test contract only; the API implementation is unchanged.
-  assert.equal(operations.length, 325);
+  assert.equal(operations.length, 327);
+  for (const id of ['startManualResumePrewarm', 'cancelManualResumePrewarm']) {
+    assert.equal(describe(id).method, 'POST');
+    assert.equal(describe(id).read_only, false);
+  }
   assert.equal(describe('getEndpointSizing').path, '/api/v1/projects/{project}/endpoints/{endpoint}/sizing');
   assert.equal(describe('getEndpointSizing').read_only, true);
   assert.equal(describe('getEndpointMemoryAutoscaling').path,
