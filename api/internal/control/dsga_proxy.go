@@ -201,6 +201,22 @@ func dsgaOwnerLeaseFresh(lease *coordination.Lease, now time.Time) bool {
 		!lease.Spec.RenewTime.After(now.Add(2*time.Second)) && now.Before(lease.Spec.RenewTime.Add(time.Duration(*lease.Spec.LeaseDurationSeconds-2)*time.Second))
 }
 
+// Match only the native cache allocation API. Status uses the independent
+// observer channel. Acknowledge queries the original on the serial channel.
+// All five requests still pass the same owner, token and service checks.
+func dsgaFixedCacheRoute(method, path string) (execution, known bool) {
+	switch path {
+	case "/dsg/v1/cache/lfc", "/dsg/v1/budget/provider":
+		return false, method == http.MethodGet
+	case "/dsg/v1/cache/lfc/status":
+		return false, method == http.MethodPost
+	case "/dsg/v1/cache/lfc/allocate", "/dsg/v1/cache/lfc/acknowledge":
+		return method == http.MethodPost, method == http.MethodPost
+	default:
+		return false, false
+	}
+}
+
 func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	w.Header().Set("Cache-Control", "no-store")
@@ -233,7 +249,7 @@ func (proxy *dsgaProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 校验；只是固定路径转发，不能在网关代造Root限额或VM许可。
 		known = r.Method == http.MethodPost
 	default:
-		known = false
+		execution, known = dsgaFixedCacheRoute(r.Method, r.URL.Path)
 	}
 	if !known || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.TLS == nil || len(r.Header.Values("Authorization")) != 1 {
 		deny(http.StatusBadRequest)
