@@ -236,7 +236,13 @@ export function createAuth(c: AuthConfig, database: Pool) {
       return new Response(null,{status:404,headers:{"Cache-Control":"no-store"}});
     if (action.startsWith('organization/')&&(!c.organizationEnabled||!Object.hasOwn(organizationActions,action)||(request.method!==organizationActions[action]&&request.method!=='OPTIONS')))
       return new Response(null,{status:404,headers:{"Cache-Control":"no-store"}});
-    const response=await transactions.handle(request,handler);
+    const response = await transactions.handle(request, handler, async () => {
+      // Use the same lazy, invalidation-aware check as the native router. Never
+      // open a connection at process startup or run a synthetic warm-up request.
+      const context = await auth.$context;
+      if (!context.checkSchema) throw new Error("Auth schema validation unavailable");
+      await context.checkSchema();
+    });
     if((request.method==='POST'||action.startsWith('callback/'))&&response.status<400&&outbox?.enabled){
       // Only activity-triggered work: never poll or wake an idle Compute.
       // The native mutation and its queue row have already committed.

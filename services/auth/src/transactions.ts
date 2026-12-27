@@ -113,7 +113,11 @@ export function transactionalAuthDatabase(pool: Pool) {
       };
     },
   });
-  async function handle(request: Request, handler: (request: Request) => Promise<Response>) {
+  async function handle(
+    request: Request,
+    handler: (request: Request) => Promise<Response>,
+    checkSchema: () => Promise<void>,
+  ) {
     const action = new URL(request.url).pathname;
     const phoneAction = action.endsWith('/phone-number/send-otp') ? 'phone-number/send-otp' : action.endsWith('/phone-number/verify') ? 'phone-number/verify' : undefined;
     const accountAction=action.endsWith('/unlink-account');
@@ -123,10 +127,19 @@ export function transactionalAuthDatabase(pool: Pool) {
       try { const body = await request.clone().json(); if (typeof body?.phoneNumber === 'string' && /^\+[1-9][0-9]{7,14}$/.test(body.phoneNumber)) phone=body.phoneNumber; }
       catch { /* The maintained endpoint returns its bounded validation error. */ }
     }
-    const scope: Scope = { transactional, phone, phoneAction, accountAction, savepoints: [], nextSavepoint: 0, mailTasks: [] };
+    const scope: Scope = { transactional: false, phone, phoneAction, accountAction, savepoints: [], nextSavepoint: 0, mailTasks: [] };
     return scopes.run(scope, async () => {
       let connectionError: Error | undefined;
       try {
+        // On a cold adapter Better Auth inspects PostgreSQL before counting the
+        // request. Keep that check outside BEGIN and return its connection to
+        // the pool before rate limiting, even when the pool has just one slot.
+        // Do not exempt any SQL by matching metadata text. A late limiter must
+        // still fail once endpoint work has acquired the transaction.
+        if (transactional) {
+          await checkSchema();
+          scope.transactional = true;
+        }
         const response = await handler(request);
         const mailFailed=scope.mailTasks.length>0&&!(await Promise.all(scope.mailTasks)).every(Boolean);
         const preservePhoneAttempt = scope.phoneAction === 'phone-number/verify' && scope.phoneRejected && response.status === 400;

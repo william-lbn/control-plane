@@ -9,11 +9,11 @@ import {parseConfig,type AuthConfig} from '../src/config.ts';
 
 type Jar=Map<string,string>;
 type QueryGate=(sql:string)=>Promise<void>;
-async function fixture(userLimit=2,memberLimit=3,gate?:QueryGate){
+async function fixture(userLimit=2,memberLimit=3,gate?:QueryGate,poolMax=4){
  const dsn=process.env.AUTH_TEST_DATABASE_URL;
  if(!dsn||new URL(dsn).pathname!='/auth_ci'||new URL(dsn).username!=='auth_ci'||!['127.0.0.1','localhost','[::1]'].includes(new URL(dsn).hostname))throw Error('Dedicated local auth_ci required');
  const schema='ba_org_'+randomBytes(6).toString('hex'),owner=new pg.Pool({connectionString:dsn,max:1});await owner.query('CREATE SCHEMA '+schema);
- const db=new pg.Pool({connectionString:dsn,max:4,options:'-c search_path='+schema+',pg_catalog'});
+ const db=new pg.Pool({connectionString:dsn,max:poolMax,options:'-c search_path='+schema+',pg_catalog'});
  await db.query(readFileSync(new URL('../../../api/internal/control/assets/auth-schema.sql',import.meta.url),'utf8'));
  await db.query(readFileSync(new URL('../../../api/internal/control/assets/auth-organization-schema.sql',import.meta.url),'utf8').replaceAll('neon_auth.',schema+'.'));
  const branch='br_0123456789abcdef',c:AuthConfig={version:1,branchID:branch,baseURL:'https://auth.example.test/auth/v1/'+branch,databaseURL:dsn,databaseTLS:{caFile:'/run/auth-ca/ca.crt',serverName:'test'},secret:randomBytes(48).toString('base64url'),trustedOrigins:[],allowLabHTTP:false,adminEnabled:true,organizationEnabled:true,organizationLimit:userLimit,organizationMembershipLimit:memberLimit};
@@ -32,7 +32,7 @@ async function fixture(userLimit=2,memberLimit=3,gate?:QueryGate){
   return {status:response.status,value:await response.json().catch(()=>null)};
  }
  async function user(name:string,verified=true){const jar:Jar=new Map(),email=name+'@example.test',password=randomBytes(24).toString('base64url');const value=await call('sign-up/email',{name,email,password},jar);assert.equal(value.status,200);const id=value.value.user.id as string;if(verified)await db.query('UPDATE "user" SET "emailVerified"=true WHERE id=$1',[id]);return {id,email,password,jar}}
- return {db,owner,schema,c,auth,call,user,async close(){await db.end();await owner.end()}};
+ return {db,owner,schema,c,auth,adapter,call,user,async close(){await db.end();await owner.end()}};
 }
 const claims=(token:string)=>JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString());
 
@@ -152,4 +152,32 @@ test('organization invitation mail uses a fixed trusted application URL and reje
   const decoded=raw.replace(/=\r?\n/g,'').replace(/=([0-9a-f]{2})/gi,(_,hex:string)=>String.fromCharCode(parseInt(hex,16)));const match=decoded.match(/https:\/\/app\.example\.test\/auth\/accept-invitation\?[^\s]+/);assert(match,'Fixed invitation URL missing');const link=new URL(match[0]);assert.equal(link.searchParams.get('invitationId'),r.value.id);assert.equal(link.searchParams.get('branchId'),c.branchID);assert.equal(link.origin,'https://app.example.test');
   rejectData=true;r=await call('organization/invite-member',{organizationId:org,email:'rejected@example.test',role:'member'},owner.jar,auth);assert(r.status>=500);assert.equal((await db.query('SELECT count(*)::int n FROM invitation WHERE email=$1',['rejected@example.test'])).rows[0].n,0,'Failed mail committed an unusable invitation');
  }finally{await f.close();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()))}
+});
+
+test('cold organization request validates the schema before charging once on one connection', {timeout: 30000}, async () => {
+  const phases: string[] = [];
+  const f = await fixture(2, 3, async sql => {
+    if (sql.includes('"rateLimit"')) phases.push('limit');
+    if (sql.trim().toUpperCase() === 'BEGIN') phases.push('begin');
+  }, 1);
+  try {
+    const actor = await f.user('cold-creator');
+    const count = async () => Number((await f.db.query('SELECT coalesce(sum(count),0) n FROM "rateLimit"')).rows[0].n);
+    const before = await count();
+    const cold = createAuth(f.c, f.adapter);
+    phases.length = 0;
+    const r = await f.call('organization/create', {name:'Cold workspace',slug:'cold-workspace'}, actor.jar, cold);
+    assert.equal(r.status, 200);
+    assert.equal(await count(), before + 1);
+    assert(phases.includes('limit'));
+    assert.equal(phases.filter(p => p === 'begin').length, 1);
+    assert(phases.lastIndexOf('limit') < phases.indexOf('begin'));
+    const members = await f.db.query(
+      'SELECT m."userId", m.role FROM organization o JOIN member m ON o.id=m."organizationId" WHERE o.id=$1',
+      [r.value.id],
+    );
+    assert.deepEqual(members.rows, [{userId:actor.id, role:'owner'}]);
+  } finally {
+    await f.close();
+  }
 });
