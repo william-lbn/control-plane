@@ -1,7 +1,15 @@
-import { useState } from 'react';
-import { fixedBounds, matchesBirthRange, memoryChoicesForMode } from './sizing';
-import type { MemoryBirthRange } from '../../api';
-import type { Bounds } from './sizing';
+import { useId, useState } from 'react';
+import {
+  fixedBounds,
+  isFixedSize,
+  matchesBirthRange,
+  memoryChoicesForMode,
+  resourceRange,
+  sizingIssue,
+  sizingModes,
+  sizingSummary,
+} from './sizing';
+import type { BirthChoices, Bounds } from './sizing';
 
 export function SizingFields({
   value,
@@ -17,18 +25,18 @@ export function SizingFields({
   limits: Bounds;
   memoryStep: number;
   memoryTargets?: number[];
-  birth?: { ranges: MemoryBirthRange[]; maxCPUFloor: number };
+  birth?: BirthChoices;
   cpuLocked?: boolean;
   disabled: boolean;
   onChange: (bounds: Bounds) => void;
 }) {
-  const [fixed, setFixed] = useState(
-    value.min_cpu_milli === value.max_cpu_milli && value.min_memory_mib === value.max_memory_mib,
-  );
+  const [fixed, setFixed] = useState(isFixedSize(value));
+  const summaryId = useId();
+  const helpId = useId();
+  const description = `${summaryId} ${helpId}`;
   const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits);
-  const canFix =
-    (!cpuLocked || limits.min_cpu_milli === limits.max_cpu_milli) &&
-    (!birth || memoryChoicesForMode(birth.ranges, true, limits).length > 0);
+  const modes = sizingModes(limits, cpuLocked, birth);
+  const issue = sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked, birth);
   function selectMode(nextFixed: boolean) {
     const next = nextFixed
       ? fixedBounds({
@@ -50,9 +58,6 @@ export function SizingFields({
     setFixed(nextFixed);
     onChange(next);
   }
-  const rangeAvailable =
-    limits.min_cpu_milli !== limits.max_cpu_milli ||
-    limits.min_memory_mib !== limits.max_memory_mib;
   function field(
     key: keyof Bounds,
     label: string,
@@ -69,6 +74,8 @@ export function SizingFields({
           type="number"
           required
           aria-label={label}
+          aria-describedby={description}
+          aria-invalid={issue?.field === (cpu ? 'cpu' : 'memory')}
           min={min / scale}
           max={max / scale}
           step={step / scale}
@@ -89,20 +96,15 @@ export function SizingFields({
         计算资源模式
         <select
           aria-label="计算资源模式"
+          aria-describedby={description}
           value={fixed ? 'fixed' : 'auto'}
           disabled={disabled}
           onChange={(event) => selectMode(event.target.value === 'fixed')}
         >
-          <option value="fixed" disabled={!canFix}>
+          <option value="fixed" disabled={!modes.fixed}>
             固定规格
           </option>
-          <option
-            value="auto"
-            disabled={
-              !rangeAvailable ||
-              (birth && !memoryChoicesForMode(birth.ranges, false, limits).length)
-            }
-          >
+          <option value="auto" disabled={!modes.auto}>
             自动伸缩
           </option>
         </select>
@@ -129,6 +131,8 @@ export function SizingFields({
           {fixed ? '内存' : '内存伸缩范围'}（GiB）
           <select
             aria-label={fixed ? '内存' : '内存伸缩范围'}
+            aria-describedby={description}
+            aria-invalid={issue?.field === 'memory'}
             disabled={disabled}
             value={choices.findIndex((p) => matchesBirthRange(value, [p]))}
             onChange={(event) => {
@@ -165,13 +169,37 @@ export function SizingFields({
           memoryStep,
           1024,
         )}
-      <p className="subtle-note">
-        CPU {limits.min_cpu_milli / 1000}–{limits.max_cpu_milli / 1000} vCPU。
-        {memoryTargets
-          ? `可达内存档位 ${memoryTargets.map((v) => v / 1024).join('、')} GiB。`
-          : `内存 ${limits.min_memory_mib / 1024}–${limits.max_memory_mib / 1024} GiB。`}
-        {cpuLocked && '此实例沿用创建时的 CPU 边界。'}
-      </p>
+      <div className="sizing-review">
+        <p
+          id={summaryId}
+          role="status"
+          aria-label="计算资源摘要"
+          aria-live="polite"
+          aria-atomic="true"
+          className={issue ? 'sizing-error' : 'sizing-summary'}
+        >
+          {issue ? issue.message : sizingSummary(value)}
+        </p>
+        <div id={helpId}>
+          <p>可选边界为 {resourceRange(limits)}。</p>
+          {birth && birth.maxCPUFloor > limits.min_cpu_milli && (
+            <p>CPU 上限至少为 {birth.maxCPUFloor / 1000} vCPU。</p>
+          )}
+          {cpuLocked && <p>此实例沿用创建时的 CPU 边界。</p>}
+          {memoryTargets && (
+            <p>
+              内存步长为 {memoryStep / 1024} GiB。可达档位为{' '}
+              {memoryTargets.map((v) => v / 1024).join('、')} GiB。
+            </p>
+          )}
+          {!modes.fixed && <p>当前边界不支持固定规格。</p>}
+          {!modes.auto && <p>当前可选组合不支持自动伸缩。</p>}
+          {!fixed && !issue && isFixedSize(value) && <p>上下限相同，等同于固定规格。</p>}
+          {!fixed && !issue && !isFixedSize(value) && (
+            <p>系统根据负载在所选范围内自动调整 CPU 或内存，上下限相同的资源保持固定。</p>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

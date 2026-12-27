@@ -96,6 +96,12 @@ export type Endpoint = {
 };
 export type Feature = { enabled: boolean; reason: string };
 export type MemoryBirthRange = { min_memory_mib: number; max_memory_mib: number };
+type ComputeBounds = {
+  min_cpu_milli: number;
+  max_cpu_milli: number;
+  min_memory_mib: number;
+  max_memory_mib: number;
+};
 export type PostgresRuntime = {
   memory_birth_ranges?: MemoryBirthRange[];
   min_selectable_max_cpu_milli?: number;
@@ -104,13 +110,9 @@ export type PostgresRuntime = {
   postgres_version: number;
   region_id: string;
   create_enabled: boolean;
-  memory_scaling: 'vm' | 'vm_and_postgres';
-  bounds: {
-    min_cpu_milli: number;
-    max_cpu_milli: number;
-    min_memory_mib: number;
-    max_memory_mib: number;
-  };
+  memory_scaling: 'vm' | 'vm_and_postgres' | 'fixed';
+  bounds: ComputeBounds;
+  default_bounds?: ComputeBounds;
   memory_slot_mib: number;
 };
 export type Capabilities = {

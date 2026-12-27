@@ -29,6 +29,7 @@ export function Compute({
   const [selected, setSelected] = useEndpointSelection(projectId, endpoints);
   const endpoint = endpoints.find((e) => e.id === selected) || endpoints[0];
   const [boundsVersion, setBoundsVersion] = useState<string>();
+  const sizingVersion = JSON.stringify([projectId, endpoint?.id, endpoint?.version]);
   const [minCPU, setMinCPU] = useState(1000);
   const [maxCPU, setMaxCPU] = useState(2000);
   const [minMem, setMinMem] = useState(1024);
@@ -51,17 +52,17 @@ export function Compute({
   useEffect(() => () => lifecycleController.current?.abort(), []);
   useEffect(() => {
     if (!endpoint) return;
-    setBoundsVersion(JSON.stringify([projectId, endpoint.id, endpoint.version]));
+    setBoundsVersion(sizingVersion);
     setMinCPU(endpoint.min_cpu_milli ?? 1000);
     setMaxCPU(endpoint.max_cpu_milli ?? 2000);
     setMinMem(endpoint.min_memory_mib ?? 1024);
     setMaxMem(endpoint.max_memory_mib ?? 3072);
     setScaleToZero(endpoint.scale_to_zero || false);
     setIdleTimeout(endpoint.idle_timeout_seconds || 300);
-  }, [projectId, endpoint?.id, endpoint?.version]);
+  }, [sizingVersion]);
   const sizingPath = endpoint ? endpointPath(projectId, endpoint.id) + '/sizing' : '';
   const [sizingResult, setSizingResult] = useState<{
-    path: string;
+    version: string;
     result?: EndpointSizing;
     error?: string;
   }>();
@@ -70,25 +71,26 @@ export function Compute({
     const controller = new AbortController();
     api<EndpointSizing>(sizingPath, { signal: controller.signal }).then(
       (result) => {
-        if (!controller.signal.aborted) setSizingResult({ path: sizingPath, result });
+        if (!controller.signal.aborted) setSizingResult({ version: sizingVersion, result });
       },
       (error) => {
         if (!controller.signal.aborted)
           setSizingResult({
-            path: sizingPath,
+            version: sizingVersion,
             error: error instanceof Error ? error.message : '无法读取规格',
           });
       },
     );
     return () => controller.abort();
-  }, [sizingPath, endpoint?.version]);
-  const sizing =
-    endpoint &&
-    boundsVersion === JSON.stringify([projectId, endpoint.id, endpoint.version]) &&
-    sizingResult?.path === sizingPath
-      ? sizingResult.result
-      : undefined;
-  const sizingError = sizingResult?.path === sizingPath ? sizingResult.error : undefined;
+  }, [sizingPath, sizingVersion]);
+  const current = sizingResult?.version === sizingVersion && boundsVersion === sizingVersion;
+  const sizing = current ? sizingResult?.result : undefined;
+  const sizingError = current ? sizingResult?.error : undefined;
+  const hasBounds =
+    endpoint?.min_cpu_milli != null &&
+    endpoint.max_cpu_milli != null &&
+    endpoint.min_memory_mib != null &&
+    endpoint.max_memory_mib != null;
   const bounds = {
     min_cpu_milli: minCPU,
     max_cpu_milli: maxCPU,
@@ -97,7 +99,8 @@ export function Compute({
   };
   const canSaveSizing =
     sizing?.kind === 'managed'
-      ? validSizing(bounds, sizing.bounds, sizing.memory_slot_mib, sizing.memory_targets_mib, true)
+      ? hasBounds &&
+        validSizing(bounds, sizing.bounds, sizing.memory_slot_mib, sizing.memory_targets_mib, true)
       : sizing?.kind === 'legacy' && minCPU <= maxCPU && minMem <= maxMem;
   async function save() {
     if (!endpoint || !canSaveSizing) return;
@@ -293,9 +296,13 @@ export function Compute({
                 <h2>自动伸缩边界</h2>
                 {status(endpoint.observed_state)}
               </div>
-              {sizing?.kind === 'managed' ? (
+              {sizing?.kind === 'managed' && !hasBounds ? (
+                <p className="muted" role="status">
+                  缺少已保存的规格，请刷新后再调整。
+                </p>
+              ) : sizing?.kind === 'managed' ? (
                 <SizingFields
-                  key={JSON.stringify([projectId, endpoint.id, endpoint.version])}
+                  key={sizingVersion}
                   value={bounds}
                   limits={sizing.bounds}
                   memoryStep={sizing.memory_slot_mib}
@@ -380,8 +387,14 @@ export function Compute({
                   {sizingError || (sizing ? '此实例未提供在线规格调整。' : '正在读取实例规格…')}
                 </p>
               )}
+              {(sizing?.kind === 'legacy' || (sizing?.kind === 'managed' && hasBounds)) && (
+                <p className="sizing-impact" id="sizing-impact">
+                  手动调整规格可能导致实例重启并中断现有连接。请先保存工作，必要时重新连接。
+                </p>
+              )}
               <button
                 className="button primary"
+                aria-describedby={canSaveSizing ? 'sizing-impact' : undefined}
                 disabled={readOnly || busy || endpoint.workload_kind !== 'neonvm' || !canSaveSizing}
                 onClick={save}
               >

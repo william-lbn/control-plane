@@ -160,6 +160,39 @@
           "retryable"
         ],
         "properties": {
+          "sizing": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Correction for invalid_dsga_bounds on managed Compute creation. This is not a reservation. Correct the inputs before submitting again.",
+            "required": [
+              "reason",
+              "bounds",
+              "memory_slot_mib",
+              "min_selectable_max_cpu_milli"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "cpu_bounds",
+                  "memory_bounds",
+                  "memory_pair"
+                ]
+              },
+              "bounds": {
+                "$ref": "#/components/schemas/PostgresRuntime/properties/bounds"
+              },
+              "memory_slot_mib": {
+                "$ref": "#/components/schemas/PostgresRuntime/properties/memory_slot_mib"
+              },
+              "min_selectable_max_cpu_milli": {
+                "$ref": "#/components/schemas/PostgresRuntime/properties/min_selectable_max_cpu_milli"
+              },
+              "memory_birth_ranges": {
+                "$ref": "#/components/schemas/PostgresRuntime/properties/memory_birth_ranges"
+              }
+            }
+          },
           "code": {
             "type": "string"
           },
@@ -10756,6 +10789,10 @@
                 "type": "integer"
               }
             }
+          },
+          "default_bounds": {
+            "$ref": "#/components/schemas/PostgresRuntime/properties/bounds",
+            "description": "Initial CPU and memory ranges for new resources when autoscaling is omitted. The bounds field describes the allowed envelope. Explicit selections must satisfy the published memory pairs and maximum CPU floor. When omitted, the catalog uses bounds as the initial ranges."
           },
           "memory_slot_mib": {
             "type": "integer",

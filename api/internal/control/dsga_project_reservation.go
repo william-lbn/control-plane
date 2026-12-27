@@ -19,9 +19,10 @@ var errDSGACreationConflict = errors.New("original DSGA creation key or inputs d
 var errDSGACreationAuthority = errors.New("current organization creation authority unavailable")
 var errDSGAProjectBounds = errors.New("requested PostgreSQL resources are outside the trusted class")
 
-// 可信进程配置，不是API body。Bounds同时给默认范围和本规格允许的外边界，
+// 可信进程配置。Bounds 给出发行边界，旧目录同时以它作为默认值。
 // 公开请求只能收窄；真正Guest/PG预算仍由原计划和后续领域执行器约束。
 type dsgaProjectPolicy struct {
+	ComputeSizing   *dsgaComputeSizing `json:"compute_sizing,omitempty"`
 	ProtocolVersion uint32             `json:"protocol_version"`
 	Region          string             `json:"region"`
 	DefaultFlavor   bool               `json:"default_flavor,omitempty"`
@@ -108,7 +109,7 @@ func validateDSGAProjectPolicy(namespace string, policy dsgaProjectPolicy) (dsga
 		budget.MinimumGuestMemoryBytes < slot || budget.MinimumGuestMemoryBytes%slot != 0 || budget.MinimumGuestMemoryBytes > minBytes {
 		return policy, errDSGACreationPlan
 	}
-	return policy, nil
+	return policy, policy.validateComputeSizing()
 }
 
 // 固定锁序：org→user→membership→quota→reservation→新Operation。
@@ -270,21 +271,18 @@ func (s *server) reserveDSGAProject(ctx context.Context, actor, org, scope, key,
 	if region != policy.Region {
 		return empty, errDSGACreationPlan
 	}
-	b := policy.Bounds
+	b := policy.initialBounds()
 	if body.Bounds != nil {
 		b = *body.Bounds
 	}
-	if b.MinCPU < policy.Bounds.MinCPU || b.MaxCPU > policy.Bounds.MaxCPU || b.MinMem < policy.Bounds.MinMem || b.MaxMem > policy.Bounds.MaxMem {
-		return empty, errDSGAProjectBounds
-	}
-	if b.MaxCPU < b.MinCPU || b.MinCPU%250 != 0 || b.MaxCPU%250 != 0 || b.MaxMem < b.MinMem ||
-		(uint64(b.MinMem)*(1<<20))%policy.Creation.MemorySlotBytes != 0 || (uint64(b.MaxMem)*(1<<20))%policy.Creation.MemorySlotBytes != 0 {
-		return empty, errDSGAProjectBounds
+	creation, err := policy.reserveComputeSelection(b)
+	if err != nil {
+		return empty, err
 	}
 	suffix := stableSuffix(actor, scope, key)
 	p := creationPayload("prj_"+suffix, "br_"+suffix, "ep_"+suffix, stableHex(suffix, "tenant"), stableHex(suffix, "timeline"), b)
 	p.EndpointType = "read_write"
-	plan, err := newDSGACreationPlan(p, policy.Creation, time.Now())
+	plan, err := newDSGACreationPlan(p, creation, time.Now())
 	if err != nil {
 		return empty, err
 	}

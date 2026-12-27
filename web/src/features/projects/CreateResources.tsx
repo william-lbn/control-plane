@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { api, projectPath } from '../../api';
+import { api, ApiError, projectPath } from '../../api';
 import type {
   Branch,
   BranchComputeMode,
@@ -12,12 +12,15 @@ import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
 import { SizingFields } from '../compute/SizingFields';
 import {
+  availabilityLabel,
   birthChoices,
   canCreateRuntime,
   computeChoiceLabel,
   defaultBirthBounds,
   publishedComputeChoices,
+  usesPublishedBounds,
   validBirthSizing,
+  validSizing,
 } from '../compute/sizing';
 import { branchComputeFields } from './branchComputeFields';
 
@@ -199,6 +202,7 @@ export function CreateResource({
   );
   const [password, setPassword] = useState('');
   const endpointRuntime = defaultRuntime(endpointRuntimes);
+  const drafts = useRef(new Map<string, Bounds>());
   const [bounds, setBounds] = useState<Bounds>(
     endpointRuntime ? defaultBirthBounds(endpointRuntime) : initialBounds,
   );
@@ -207,6 +211,9 @@ export function CreateResource({
     endpointRuntime ? runtimeIdentity(endpointRuntime) : '',
   );
   const [runtimeError, setRuntimeError] = useState('');
+  const [rejectedRuntime, setRejectedRuntime] = useState<PostgresRuntime>();
+  const [refreshNotice, setRefreshNotice] = useState('');
+  const [runtimeRevision, setRuntimeRevision] = useState(0);
   const selectRuntime = kind === 'project' || kind === 'endpoint';
   const selectedRuntime = runtimes.find(
     (value) => runtimeIdentity(value) === runtimeKey && canCreateRuntime(value),
@@ -221,8 +228,9 @@ export function CreateResource({
         setRuntimes(choices);
         const first = defaultRuntime(choices);
         if (first) {
-          setRuntimeKey(runtimeIdentity(first));
-          setBounds(defaultBirthBounds(first));
+          const key = runtimeIdentity(first);
+          setRuntimeKey(key);
+          setBounds(defaultBirthBounds(first, drafts.current.get(key)));
         } else setRuntimeError('当前没有可创建的 PostgreSQL 版本，请稍后重试。');
       })
       .catch(() => {
@@ -232,7 +240,7 @@ export function CreateResource({
   }, [kind]);
   const resourceLimits = selectedRuntime?.bounds;
   const managedRuntime =
-    selectedRuntime?.memory_scaling === 'vm_and_postgres' ? selectedRuntime : undefined;
+    selectedRuntime && usesPublishedBounds(selectedRuntime) ? selectedRuntime : undefined;
   const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
 
   const branchCompute = branchComputeFields(branchComputeMode, includeWriter, password, bounds);
@@ -266,6 +274,54 @@ export function CreateResource({
     setBounds((current) => ({ ...current, [key]: value }));
     resetKey();
   };
+
+  async function refreshSizing() {
+    if (busy || operation || !rejectedRuntime) return;
+    setBusy(true);
+    setRefreshNotice('正在获取可用规格…');
+    const controller = new AbortController();
+    polling.current = controller;
+    try {
+      const capabilities = await api<Capabilities>('/api/v1/capabilities', {
+        signal: controller.signal,
+      });
+      if (!mounted.current || controller.signal.aborted) return;
+      const choices = publishedComputeChoices(
+        capabilities,
+        kind === 'endpoint' ? rejectedRuntime : undefined,
+      );
+      const key = runtimeIdentity(rejectedRuntime);
+      const current = choices.find(
+        (item) => runtimeIdentity(item) === key && canCreateRuntime(item),
+      );
+      setRuntimes(choices);
+      setError('');
+      if (!current) {
+        setRuntimeKey('');
+        setRefreshNotice('原规格当前不可用，请选择其他可用规格或稍后重新获取。');
+        return;
+      }
+      const valid = usesPublishedBounds(current)
+        ? validBirthSizing(bounds, current)
+        : validSizing(bounds, current.bounds, current.memory_slot_mib);
+      setRuntimeKey(key);
+      if (!valid) {
+        setBounds(defaultBirthBounds(current, drafts.current.get(key)));
+        resetKey();
+      }
+      setRuntimeRevision((n) => n + 1);
+      setRejectedRuntime(undefined);
+      setRefreshNotice(
+        valid
+          ? '已更新可用规格，保留了当前选择。请确认后再提交。'
+          : '原范围已不可用，已载入有效的资源范围。请确认后再提交。',
+      );
+    } catch {
+      if (mounted.current) setRefreshNotice('获取规格失败，已保留当前填写内容，请稍后再试。');
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
 
   async function follow(project: string, id: string, resource: string) {
     polling.current?.abort();
@@ -318,6 +374,9 @@ export function CreateResource({
       return;
     setBusy(true);
     setError('');
+    setRejectedRuntime(undefined);
+    setRefreshNotice('');
+    let received = false;
     const path =
       kind === 'project'
         ? `/api/v1/organizations/${encodeURIComponent(organizationId)}/projects`
@@ -375,6 +434,7 @@ export function CreateResource({
         headers: { 'Idempotency-Key': requestKey.current },
         body: JSON.stringify(body),
       });
+      received = true;
       setPassword('');
       setResourceId(accepted.resource.id);
       setOperationProject(accepted.resource.project_id || accepted.resource.id);
@@ -385,7 +445,16 @@ export function CreateResource({
         accepted.resource.id,
       );
     } catch (reason) {
-      if (mounted.current) setError(reason instanceof Error ? reason.message : String(reason));
+      if (!mounted.current) return;
+      if (
+        !received &&
+        selectRuntime &&
+        reason instanceof ApiError &&
+        reason.status === 422 &&
+        reason.code === 'invalid_dsga_bounds'
+      )
+        setRejectedRuntime(selectedRuntime);
+      setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -469,8 +538,12 @@ export function CreateResource({
                     (item) => runtimeIdentity(item) === event.target.value,
                   );
                   if (!value || !canCreateRuntime(value)) return;
-                  setRuntimeKey(runtimeIdentity(value));
-                  setBounds(defaultBirthBounds(value));
+                  const key = runtimeIdentity(value);
+                  setRuntimeKey(key);
+                  if (rejectedRuntime) setError('');
+                  setRejectedRuntime(undefined);
+                  setRefreshNotice('');
+                  setBounds(defaultBirthBounds(value, drafts.current.get(key)));
                   resetKey();
                 }}
               >
@@ -486,7 +559,7 @@ export function CreateResource({
                     disabled={!canCreateRuntime(value)}
                   >
                     {computeChoiceLabel(value)}
-                    {value.memory_scaling === 'vm_and_postgres' ? ' · PG 内存自动伸缩' : ''}
+                    {availabilityLabel(value)}
                   </option>
                 ))}
               </select>
@@ -740,13 +813,14 @@ export function CreateResource({
             (!selectRuntime || !!selectedRuntime) &&
             (managedRuntime ? (
               <SizingFields
-                key={runtimeKey}
+                key={runtimeKey + ':' + runtimeRevision}
                 value={bounds}
                 limits={managedRuntime.bounds}
                 memoryStep={managedRuntime.memory_slot_mib}
                 birth={birthChoices(managedRuntime)}
                 disabled={busy || !!operation}
                 onChange={(next) => {
+                  if (validBirthSizing(next, managedRuntime)) drafts.current.set(runtimeKey, next);
                   setBounds(next);
                   resetKey();
                 }}
@@ -870,7 +944,7 @@ export function CreateResource({
                   (!window || !point || !!windowError))
               }
             >
-              {busy ? '正在调谐…' : '创建并验证'}
+              {busy && !rejectedRuntime ? '正在调谐…' : '创建并验证'}
             </button>
           </div>
         </form>
@@ -904,6 +978,12 @@ export function CreateResource({
           <p className="form-error" role="alert">
             {error}
           </p>
+        )}
+        {refreshNotice && <p role="status">{refreshNotice}</p>}
+        {rejectedRuntime && !operation && (
+          <button className="button" type="button" onClick={refreshSizing} disabled={busy}>
+            重新获取可用规格
+          </button>
         )}
       </section>
     </div>

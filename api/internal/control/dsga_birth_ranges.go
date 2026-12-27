@@ -14,7 +14,7 @@ type birthMemoryRange struct {
 // A v5 Runner's CPU limit may be at most four times the selected Guest
 // maximum. Use the same inequality and the public 250m CPU granularity.
 func (row dsgaProjectPolicy) minSelectableMaxCPU() int {
-	if row.Creation.VM.ProtocolVersion == 5 {
+	if row.ComputeSizing == nil && row.Creation.VM.ProtocolVersion == 5 {
 		limit := row.Creation.VM.RunnerPodResources.CPULimitMilli
 		return max(row.Bounds.MinCPU, int((limit+999)/1000)*250)
 	}
@@ -62,21 +62,29 @@ func (row dsgaProjectPolicy) memoryBirthRanges() *[]birthMemoryRange {
 				continue
 			}
 			low, high := int(left.VMMemoryBytes>>20), int(right.VMMemoryBytes>>20)
-			if low < row.Bounds.MinMem || high > row.Bounds.MaxMem {
-				continue
-			}
-			p := dsgaCreationPlan{dsgaCreationIdentity: dsgaCreationIdentity{Namespace: c.Namespace, PostgresVersion: c.postgresVersion()},
-				MemorySlotBytes: c.MemorySlotBytes, Budget: c.Budget, VM: c.VM.clone()}
-			input := createPayload{MinMem: low, MaxMem: high}
-			if s.QualifiedBirthVersion == 1 && p.selectBirthTargets(input) != nil {
-				continue
-			}
-			if p.Budget.MinimumGuestMemoryBytes > uint64(left.VMMemoryBytes) || p.validateSupply(input) != nil ||
-				p.VM.validateResourceBudget(p.Budget) != nil || p.VM.GenericGuest.validateNative(p.PostgresVersion, p.Budget) != nil {
+			if !row.supportsBirthMemory(low, high) {
 				continue
 			}
 			options = append(options, birthMemoryRange{low, high})
 		}
 	}
 	return &options
+}
+
+// The API projection, trusted defaults and new reservations share one
+// membership test. A slot-aligned integer between targets is not a target.
+func (row dsgaProjectPolicy) supportsBirthMemory(low, high int) bool {
+	c := row.Creation
+	s := c.VM.supply()
+	if s == nil || low <= 0 || high < low || low < row.Bounds.MinMem || high > row.Bounds.MaxMem {
+		return false
+	}
+	p := dsgaCreationPlan{dsgaCreationIdentity: dsgaCreationIdentity{Namespace: c.Namespace, PostgresVersion: c.postgresVersion()},
+		MemorySlotBytes: c.MemorySlotBytes, Budget: c.Budget, VM: c.VM.clone()}
+	input := createPayload{MinMem: low, MaxMem: high}
+	if s.QualifiedBirthVersion == 1 && p.selectBirthTargets(input) != nil {
+		return false
+	}
+	return p.Budget.MinimumGuestMemoryBytes <= uint64(low)<<20 && p.validateSupply(input) == nil &&
+		p.VM.validateResourceBudget(p.Budget) == nil && p.VM.GenericGuest.validateNative(p.PostgresVersion, p.Budget) == nil
 }

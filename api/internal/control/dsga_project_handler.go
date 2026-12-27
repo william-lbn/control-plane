@@ -75,7 +75,10 @@ func (s *server) createDSGAProject(w http.ResponseWriter, r *http.Request, body 
 
 func (s *server) dsgaCreationFailure(w http.ResponseWriter, r *http.Request, err error) {
 	var pgerr *pgconn.PgError
+	var correction *dsgaSizingHint
 	switch {
+	case errors.As(err, &correction):
+		jsonResponse(w, http.StatusUnprocessableEntity, correction.response(requestID(r)))
 	case errors.Is(err, errDSGACreationAuthority):
 		fail(w, r, 403, "creation_authority_changed", "Current organization creation permission is required")
 	case errors.Is(err, errDSGACreationConflict), errors.As(err, &pgerr) && pgerr.Code == "23505":

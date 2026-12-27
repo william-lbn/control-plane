@@ -159,7 +159,13 @@ func (s *server) queueDSGAResumeTx(ctx context.Context, tx pgx.Tx, p createPaylo
 	if err != nil || p.MinCPU < policy.Bounds.MinCPU || p.MaxCPU > policy.Bounds.MaxCPU || p.MinMem < policy.Bounds.MinMem || p.MaxMem > policy.Bounds.MaxMem {
 		return "", errDSGARuntimeUnavailable
 	}
-	plan, err := newDSGAResumePlan(p, previousPlan, policy.Creation, time.Now())
+	// Keep the original requested envelope. New defaults must never resize
+	// a suspended endpoint or change an already accepted operation.
+	creation, err := policy.creationForBounds(createBounds{p.MinCPU, p.MaxCPU, p.MinMem, p.MaxMem})
+	if err != nil {
+		return "", err
+	}
+	plan, err := newDSGAResumePlan(p, previousPlan, creation, time.Now())
 	if err != nil {
 		return "", err
 	}

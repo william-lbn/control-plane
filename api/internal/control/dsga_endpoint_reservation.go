@@ -307,12 +307,13 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 	if err != nil || !policy.Creation.RetainedCatalog {
 		return empty, errDSGARuntimeUnavailable
 	}
-	bounds := policy.Bounds
+	bounds := policy.initialBounds()
 	if body.Autoscaling != nil {
 		bounds = *body.Autoscaling
 	}
-	if bounds.MinCPU < policy.Bounds.MinCPU || bounds.MaxCPU > policy.Bounds.MaxCPU || bounds.MinMem < policy.Bounds.MinMem || bounds.MaxMem > policy.Bounds.MaxMem {
-		return empty, errDSGAProjectBounds
+	creation, err := policy.reserveComputeSelection(bounds)
+	if err != nil {
+		return empty, err
 	}
 	p := creationPayload(project, body.BranchID, "ep_"+stableSuffix(actor, scope, key), tenant, timeline, bounds)
 	p.EndpointType = mode
@@ -340,7 +341,7 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 			return empty, errDSGAStorageManagement
 		}
 	}
-	plan, err := newDSGACreationPlan(p, policy.Creation, time.Now())
+	plan, err := newDSGACreationPlan(p, creation, time.Now())
 	if err != nil {
 		return empty, errDSGAProjectBounds
 	}

@@ -9,6 +9,60 @@ export function fixedBounds(value: Bounds): Bounds {
   return { ...value, max_cpu_milli: value.min_cpu_milli, max_memory_mib: value.min_memory_mib };
 }
 
+export type BirthChoices = { ranges: MemoryBirthRange[]; maxCPUFloor: number };
+type SizingIssue = { field: 'cpu' | 'memory'; message: string };
+
+export function sizingIssue(
+  value: Bounds,
+  limits: Bounds,
+  memoryStep: number,
+  memoryTargets?: number[],
+  cpuLocked = false,
+  birth?: BirthChoices,
+): SizingIssue | undefined {
+  const {
+    min_cpu_milli: lowCPU,
+    max_cpu_milli: highCPU,
+    min_memory_mib: lowMem,
+    max_memory_mib: highMem,
+  } = value;
+  const positive = (v: number) => Number.isSafeInteger(v) && v > 0;
+  if (cpuLocked && (lowCPU !== limits.min_cpu_milli || highCPU !== limits.max_cpu_milli)) {
+    return { field: 'cpu', message: 'CPU 边界与创建时不一致，请刷新实例信息。' };
+  }
+  if (
+    ![lowCPU, highCPU].every(positive) ||
+    !(limits.min_cpu_milli <= lowCPU && highCPU <= limits.max_cpu_milli) ||
+    lowCPU % 250 !== 0 ||
+    highCPU % 250 !== 0
+  ) {
+    return { field: 'cpu', message: '请在允许范围内按 0.25 vCPU 的步长填写 CPU。' };
+  }
+  if (lowCPU > highCPU) {
+    return { field: 'cpu', message: '最小 CPU 不能超过最大 CPU。' };
+  }
+  if (birth && highCPU < birth.maxCPUFloor) {
+    return { field: 'cpu', message: `CPU 上限至少为 ${birth.maxCPUFloor / 1000} vCPU。` };
+  }
+  if (
+    ![lowMem, highMem].every(positive) ||
+    !(limits.min_memory_mib <= lowMem && highMem <= limits.max_memory_mib) ||
+    lowMem % memoryStep !== 0 ||
+    highMem % memoryStep !== 0
+  ) {
+    return { field: 'memory', message: '请输入允许范围内符合步长的内存值。' };
+  }
+  if (lowMem > highMem) {
+    return { field: 'memory', message: '最小内存不能超过最大内存。' };
+  }
+  if (memoryTargets && !memoryTargets.some((v) => v >= lowMem && v <= highMem)) {
+    return { field: 'memory', message: '范围内至少要包含一个可达内存档位。' };
+  }
+  if (birth && !matchesBirthRange(value, birth.ranges)) {
+    return { field: 'memory', message: '请选择此规格支持的内存组合。' };
+  }
+}
+
 export function validSizing(
   value: Bounds,
   limits: Bounds,
@@ -16,27 +70,7 @@ export function validSizing(
   memoryTargets?: number[],
   cpuLocked = false,
 ) {
-  const {
-    min_cpu_milli: lowCPU,
-    max_cpu_milli: highCPU,
-    min_memory_mib: lowMem,
-    max_memory_mib: highMem,
-  } = value;
-  return (
-    [lowCPU, highCPU, lowMem, highMem].every((v) => Number.isSafeInteger(v) && v > 0) &&
-    limits.min_cpu_milli <= lowCPU &&
-    lowCPU <= highCPU &&
-    highCPU <= limits.max_cpu_milli &&
-    lowCPU % 250 === 0 &&
-    highCPU % 250 === 0 &&
-    (!cpuLocked || (lowCPU === limits.min_cpu_milli && highCPU === limits.max_cpu_milli)) &&
-    limits.min_memory_mib <= lowMem &&
-    lowMem <= highMem &&
-    highMem <= limits.max_memory_mib &&
-    lowMem % memoryStep === 0 &&
-    highMem % memoryStep === 0 &&
-    (!memoryTargets || memoryTargets.some((v) => v >= lowMem && v <= highMem))
-  );
+  return !sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked);
 }
 
 export function publishedComputeChoices(
@@ -55,21 +89,39 @@ export function publishedComputeChoices(
     : choices;
 }
 
+function range(low: number, high: number, unit: number) {
+  return low === high ? String(low / unit) : [low / unit, high / unit].join('–');
+}
+
+export function resourceRange(bounds: Bounds) {
+  const { min_cpu_milli, max_cpu_milli, min_memory_mib, max_memory_mib } = bounds;
+  const cpu = range(min_cpu_milli, max_cpu_milli, 1000);
+  const memory = range(min_memory_mib, max_memory_mib, 1024);
+  return `${cpu} vCPU / ${memory} GiB`;
+}
+
+export function isFixedSize(value: Bounds) {
+  const cpu = value.min_cpu_milli === value.max_cpu_milli;
+  return cpu && value.min_memory_mib === value.max_memory_mib;
+}
+
+export function sizingSummary(value: Bounds) {
+  return [isFixedSize(value) ? '固定规格' : '自动伸缩', resourceRange(value)].join(' · ');
+}
+
 export function computeChoiceLabel(runtime: PostgresRuntime): string {
-  const { min_cpu_milli, max_cpu_milli, min_memory_mib, max_memory_mib } = runtime.bounds;
-  const range = (low: number, high: number, unit: number) =>
-    low === high ? String(low / unit) : [low / unit, high / unit].join('–');
   return [
     'PostgreSQL ' + runtime.postgres_version,
     runtime.region_id,
-    range(min_cpu_milli, max_cpu_milli, 1000) +
-      ' vCPU / ' +
-      range(min_memory_mib, max_memory_mib, 1024) +
-      ' GiB',
+    resourceRange(runtime.bounds),
     runtime.flavor_id,
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+export function usesPublishedBounds(runtime: PostgresRuntime) {
+  return runtime.memory_scaling === 'vm_and_postgres' || runtime.memory_scaling === 'fixed';
 }
 
 export function birthChoices(runtime: PostgresRuntime) {
@@ -77,7 +129,9 @@ export function birthChoices(runtime: PostgresRuntime) {
   const { min_memory_mib, max_memory_mib } = limits;
   const maxCPUFloor = runtime.min_selectable_max_cpu_milli ?? limits.max_cpu_milli;
   const ranges = (runtime.memory_birth_ranges ?? [{ min_memory_mib, max_memory_mib }]).filter(
-    (pair) => validSizing({ ...limits, ...pair }, limits, runtime.memory_slot_mib),
+    (pair) =>
+      (runtime.memory_scaling !== 'fixed' || min_memory_mib === max_memory_mib) &&
+      validSizing({ ...limits, ...pair }, limits, runtime.memory_slot_mib),
   );
   const validFloor =
     Number.isSafeInteger(maxCPUFloor) &&
@@ -94,26 +148,35 @@ export function matchesBirthRange(value: Bounds, choices: MemoryBirthRange[]) {
 }
 
 export function canCreateRuntime(runtime: PostgresRuntime) {
-  return (
-    runtime.create_enabled &&
-    (runtime.memory_scaling !== 'vm_and_postgres' || birthChoices(runtime).ranges.length > 0)
-  );
+  if (!runtime.create_enabled) return false;
+  if (!usesPublishedBounds(runtime)) return true;
+  if (!birthChoices(runtime).ranges.length) return false;
+  return !runtime.default_bounds || validBirthSizing(runtime.default_bounds, runtime);
 }
 
-export function defaultBirthBounds(runtime: PostgresRuntime): Bounds {
-  if (runtime.memory_scaling !== 'vm_and_postgres') return runtime.bounds;
+export function availabilityLabel(runtime: PostgresRuntime) {
+  if (!runtime.create_enabled) return ' · 暂不可创建';
+  if (!canCreateRuntime(runtime)) return ' · 无可用资源组合';
+  if (!usesPublishedBounds(runtime)) return '';
+  const { ranges } = birthChoices(runtime);
+  const variable = ranges.some((pair) => pair.min_memory_mib !== pair.max_memory_mib);
+  return variable ? ' · PG 内存自动伸缩' : ' · 固定内存';
+}
+
+export function defaultBirthBounds(runtime: PostgresRuntime, draft?: Bounds): Bounds {
+  if (!usesPublishedBounds(runtime)) return runtime.bounds;
+  if (draft && validBirthSizing(draft, runtime)) return draft;
+  if (runtime.default_bounds && validBirthSizing(runtime.default_bounds, runtime)) {
+    return runtime.default_bounds;
+  }
   const { ranges } = birthChoices(runtime);
   if (!ranges.length || matchesBirthRange(runtime.bounds, ranges)) return runtime.bounds;
   return { ...runtime.bounds, ...ranges[0] };
 }
 
 export function validBirthSizing(value: Bounds, runtime: PostgresRuntime) {
-  const { ranges, maxCPUFloor } = birthChoices(runtime);
-  return (
-    validSizing(value, runtime.bounds, runtime.memory_slot_mib) &&
-    value.max_cpu_milli >= maxCPUFloor &&
-    matchesBirthRange(value, ranges)
-  );
+  const birth = birthChoices(runtime);
+  return !sizingIssue(value, runtime.bounds, runtime.memory_slot_mib, undefined, false, birth);
 }
 
 export function memoryChoicesForMode(ranges: MemoryBirthRange[], fixed: boolean, limits: Bounds) {
@@ -123,4 +186,14 @@ export function memoryChoicesForMode(ranges: MemoryBirthRange[], fixed: boolean,
       ? p.min_memory_mib === p.max_memory_mib
       : cpuCanScale || p.min_memory_mib !== p.max_memory_mib,
   );
+}
+
+export function sizingModes(limits: Bounds, cpuLocked: boolean, birth?: BirthChoices) {
+  const locked = cpuLocked && limits.min_cpu_milli !== limits.max_cpu_milli;
+  const available = (fixed: boolean) =>
+    !birth || memoryChoicesForMode(birth.ranges, fixed, limits).length > 0;
+  return {
+    fixed: !locked && available(true),
+    auto: !isFixedSize(limits) && available(false),
+  };
 }

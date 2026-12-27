@@ -173,11 +173,16 @@ func (s *server) admitDSGAStorageBranch(ctx context.Context, project, org, actor
 		return p, "", errDSGARuntimeUnavailable
 	}
 	suffix := stableSuffix(actor, "POST:/projects/"+project+"/branches", key)
-	p = creationPayload(project, "br_"+suffix, "", tenant, stableHex(suffix, "timeline"), policy.Bounds)
+	bounds := policy.initialBounds()
+	creation, err := policy.creationForBounds(bounds)
+	if err != nil {
+		return p, "", err
+	}
+	p = creationPayload(project, "br_"+suffix, "", tenant, stableHex(suffix, "timeline"), bounds)
 	p.ParentBranchID, p.ParentTimelineID, p.ParentLSN = body.ParentBranchID, parent, lsn
 	p.RestoreSource, p.EndpointType, p.CatalogPolicy = source, "read_write", catalogPreserveInheritedSQL
 	p.BranchFunctionCopyPolicy = copyPolicy
-	plan, err := newDSGACreationPlan(p, policy.Creation, time.Now())
+	plan, err := newDSGACreationPlan(p, creation, time.Now())
 	if err != nil {
 		return p, "", err
 	}

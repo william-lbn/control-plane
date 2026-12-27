@@ -151,6 +151,24 @@ func pilotProjection(base, trial dsgaProjectPolicy) bool {
 	if x.Placement == nil || t.Placement == nil || x.supply() == nil || t.supply() == nil {
 		return false
 	}
+	// The public prefix and the candidate both have pinned digests. Only the
+	// new fixed v6 row can omit the v5 selection policy. Never normalize the
+	// original rows or an untrusted policy supplied with the trial.
+	if expected.ComputeSizing != nil {
+		if !base.DefaultFlavor || base.Creation.FlavorID != "standard" || trial.ComputeSizing != nil ||
+			trial.DefaultFlavor || trial.Creation.FlavorID == "" || trial.Creation.FlavorID == base.Creation.FlavorID ||
+			t.ProtocolVersion != 6 || t.RuntimeContractVersion != 1 ||
+			trial.Bounds.MinCPU != trial.Bounds.MaxCPU || trial.Bounds.MinMem != trial.Bounds.MaxMem {
+			return false
+		}
+		if _, err := validateDSGAProjectPolicy(base.Creation.Namespace, base); err != nil {
+			return false
+		}
+		if _, err := validateDSGAProjectPolicy(base.Creation.Namespace, trial); err != nil {
+			return false
+		}
+		expected.ComputeSizing = nil
+	}
 	expected.DefaultFlavor = false
 	expected.Bounds = trial.Bounds
 	expected.Creation.FlavorID = trial.Creation.FlavorID

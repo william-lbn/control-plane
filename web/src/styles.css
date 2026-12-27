@@ -1036,6 +1036,44 @@ textarea:focus {
 .create-bounds {
   margin: 18px 0;
 }
+.create-bounds label,
+.create-bounds input,
+.create-bounds select {
+  min-width: 0;
+}
+.create-bounds [aria-invalid='true'] {
+  border-color: #ff928d;
+}
+.sizing-review {
+  grid-column: 1 / -1;
+  padding: 12px 14px;
+  border: 1px solid #354548;
+  border-radius: 8px;
+  background: #11181a;
+  color: #bccacb;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.sizing-review p {
+  margin: 0;
+}
+.sizing-review .sizing-summary,
+.sizing-review .sizing-error {
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #67e2b3;
+}
+.sizing-review .sizing-error {
+  color: #ffada9;
+}
+.sizing-impact {
+  color: #f6ce91;
+  font-size: 12px;
+  line-height: 1.6;
+}
 .create-actions {
   justify-content: flex-end;
   margin-top: 22px;
