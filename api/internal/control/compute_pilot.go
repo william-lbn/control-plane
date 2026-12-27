@@ -71,13 +71,15 @@ func pilotCreationError(status int, body []byte) error {
 func (p computePilot) valid(now time.Time) error {
 	id := regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$`)
 	hash := regexp.MustCompile(`^[a-f0-9]{64}$`)
-	if p.Version != "neon-compute-pilot/v1" || !dsgaPlanNamespace.MatchString(p.Namespace) || !dsgaPlanNamespace.MatchString(p.Release) ||
+	if !p.validPilotSelection() || !dsgaPlanNamespace.MatchString(p.Namespace) || !dsgaPlanNamespace.MatchString(p.Release) ||
 		!id.MatchString(p.Actor) || !id.MatchString(p.OwnerKey) || !id.MatchString(p.Organization) || !validName(p.Name, 64) || !validDSGAFlavorID(p.Flavor) ||
-		p.Flavor == "" || p.Flavor == "standard" || p.Flavor == "guest-hugetlb" || !dsgaSupportedPostgresVersion(p.PG) || !dsgaPlanNamespace.MatchString(p.Region) ||
+		!dsgaSupportedPostgresVersion(p.PG) || !dsgaPlanNamespace.MatchString(p.Region) ||
 		!regexp.MustCompile(`^pilot-[a-f0-9]{32}$`).MatchString(p.Key) || p.Project != "prj_"+stableSuffix(p.Actor, "POST:/organizations/"+p.Organization+"/projects", p.Key) ||
 		!dsgaPinnedImage.MatchString(p.Image) || !hash.MatchString(p.Public.SHA256) || !hash.MatchString(p.Candidate) || p.Public.SHA256 == p.Candidate ||
-		p.Expires <= now.Unix() || p.Expires > now.Add(24*time.Hour).Unix() || p.Bounds.MinCPU <= 0 || p.Bounds.MaxCPU != p.Bounds.MinCPU ||
-		p.Bounds.MinMem <= 0 || p.Bounds.MaxMem != p.Bounds.MinMem || len(p.Nodes) == 0 || len(p.Nodes) > 128 {
+		p.Expires <= now.Unix() || p.Expires > now.Add(24*time.Hour).Unix() || len(p.Nodes) == 0 || len(p.Nodes) > 128 {
+		if p.Version == ordinaryPilotVersion {
+			return errors.New("invalid ordinary qualification contract")
+		}
 		return errors.New("invalid fixed qualification contract")
 	}
 	for _, obj := range []pilotObject{p.API, p.Worker, {p.Public.Name, p.Public.UID}} {
@@ -98,6 +100,9 @@ func (p computePilot) valid(now time.Time) error {
 func (p computePilot) checkCatalog(public, candidate []byte) error {
 	if pilotSHA(public) != p.Public.SHA256 || pilotSHA(candidate) != p.Candidate {
 		return errors.New("original or private candidate Catalog digest differs")
+	}
+	if p.Version == ordinaryPilotVersion {
+		return p.checkOrdinaryCatalog(public, candidate)
 	}
 	var original, next dsgaRuntimeCatalog
 	if decodeDSGAObject(public, &original) != nil || decodeDSGAObject(candidate, &next) != nil || original.ProtocolVersion != 3 || next.ProtocolVersion != 3 ||
@@ -429,8 +434,16 @@ func RunComputePilot(ctx context.Context) error {
 			return
 		}
 		var previous []byte
-		e = tx.QueryRow(ctx, "SELECT draft->'plan' FROM dsga_creation_reservations WHERE actor_id=$1 AND key_hash=$2", p.Actor, keyHash(p.Key)).Scan(&previous)
-		if e == nil && !pilotPlanMatches(previous, selected.Creation) || e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		query := "SELECT draft->'plan' FROM dsga_creation_reservations WHERE actor_id=$1 AND key_hash=$2"
+		if p.Version == ordinaryPilotVersion {
+			query = "SELECT draft FROM dsga_creation_reservations WHERE actor_id=$1 AND key_hash=$2"
+		}
+		e = tx.QueryRow(ctx, query, p.Actor, keyHash(p.Key)).Scan(&previous)
+		matches := errors.Is(e, pgx.ErrNoRows)
+		if e == nil {
+			_, matches = p.matchesPilotRecord(previous, selected, false)
+		}
+		if !matches {
 			gateErr = errors.New("previous request belongs to another frozen qualification plan")
 			return
 		}
@@ -453,9 +466,14 @@ func RunComputePilot(ctx context.Context) error {
 	if err = json.Unmarshal(recorder.Body.Bytes(), &out); err != nil || out.Resource.ID != p.Project || out.Operation.ID == "" {
 		return errors.New("accepted project receipt differs; retain the original key")
 	}
-	var frozen []byte
-	err = db.QueryRow(ctx, "SELECT payload->'dsga_creation' FROM operations WHERE id=$1 AND project_id=$2 AND action='create_project'", out.Operation.ID, p.Project).Scan(&frozen)
-	if err != nil || !pilotPlanMatches(frozen, selected.Creation) {
+	query := "SELECT payload->'dsga_creation' FROM operations WHERE id=$1 AND project_id=$2 AND action='create_project'"
+	if p.Version == ordinaryPilotVersion {
+		query = "SELECT payload FROM operations WHERE id=$1 AND project_id=$2 AND action='create_project_dsga_v1'"
+	}
+	var rawOperation []byte
+	err = db.QueryRow(ctx, query, out.Operation.ID, p.Project).Scan(&rawOperation)
+	frozen, matches := p.matchesPilotRecord(rawOperation, selected, true)
+	if err != nil || !matches {
 		return errors.New("accepted operation's original plan differs; retain the original request and inspect it")
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "accepted", "project": out.Resource.ID, "operation": out.Operation.ID, "candidateSHA256": p.Candidate, "frozenPlanSHA256": pilotSHA(frozen)})
