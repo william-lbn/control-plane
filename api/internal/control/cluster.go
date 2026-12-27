@@ -434,7 +434,7 @@ func (k *kubeClient) createCompute(ctx context.Context, p createPayload) (map[st
 		return nil, err
 	}
 	installComputeJWK(computeConfigData, controlKey)
-	tlsIdentity, err := k.computeTLSIdentity(ctx, p.ProjectID, p.EndpointID, env("NEON_COMPUTE_CONTROL_HOST", env("NEON_PROXY_HOST", "192.168.146.100")))
+	tlsIdentity, err := k.computeTLSIdentity(ctx, p.ProjectID, p.EndpointID, env("NEON_COMPUTE_CONTROL_HOST", ""))
 	if err != nil {
 		return nil, err
 	}

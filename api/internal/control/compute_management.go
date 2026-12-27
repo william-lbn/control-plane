@@ -75,7 +75,7 @@ func (s *server) ensureComputeManagement(ctx context.Context, p catalogPayload) 
 		return nil, nil, err
 	}
 	name := kubeName(p.EndpointID)
-	tlsIdentity, err := s.kube.computeTLSIdentity(ctx, p.ProjectID, p.EndpointID, env("NEON_COMPUTE_CONTROL_HOST", s.proxyHost))
+	tlsIdentity, err := s.kube.computeTLSIdentity(ctx, p.ProjectID, p.EndpointID, env("NEON_COMPUTE_CONTROL_HOST", ""))
 	if err != nil {
 		return nil, nil, err
 	}

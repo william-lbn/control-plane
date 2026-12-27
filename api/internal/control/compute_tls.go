@@ -55,7 +55,7 @@ func newComputeCertificate(endpoint, namespace, host string) (caPEM, certPEM, ke
 		DNSNames: []string{kubeName(endpoint) + "-management." + namespace + ".svc", kubeName(endpoint) + "-management." + namespace + ".svc.cluster.local"}}
 	if ip := net.ParseIP(host); ip != nil {
 		leaf.IPAddresses = []net.IP{ip}
-	} else {
+	} else if host != "" {
 		leaf.DNSNames = append(leaf.DNSNames, host)
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, public, caKey)
@@ -150,9 +150,9 @@ func (s *server) nativeComputeRequestWithResetGrant(ctx context.Context, p catal
 	if !owned(service, p.ProjectID, p.EndpointID) {
 		return errors.New("compute management Service ownership mismatch")
 	}
-	gateway := env("NEON_COMPUTE_GATEWAY_URL", "https://"+s.proxyHost+":30480")
-	if s.kube.token != "" {
-		gateway = env("NEON_COMPUTE_GATEWAY_URL", "https://neon-compute-management-gateway."+s.kube.namespace+".svc:8443")
+	gateway, err := gatewayOrigin(env("NEON_COMPUTE_GATEWAY_URL", ""))
+	if err != nil {
+		return err
 	}
 	credential, err := s.kube.request(ctx, http.MethodGet, s.kube.path("secret", kubeName(p.EndpointID)+"-credentials"), nil)
 	if err != nil {

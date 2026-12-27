@@ -30,6 +30,10 @@ type computeGateway struct {
 // JWT check remains enabled. This service never accepts caller-provided targets.
 // 显式配置允许的Agent主体后，另提供DSGA专用凭据路由；不改变general JWT权限。
 func RunComputeGateway(ctx context.Context) error {
+	service := env("NEON_COMPUTE_GATEWAY_SERVICE", "")
+	if !validGatewayService(service) || env("NEON_KUBE_NAMESPACE", "") == "" {
+		return errors.New("explicit compute gateway Service and namespace required")
+	}
 	kube, err := newKubeClient()
 	if err != nil {
 		return err
@@ -54,7 +58,8 @@ func RunComputeGateway(ctx context.Context) error {
 	healthMux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		if _, err := kube.request(ctx, http.MethodGet, kube.path("service", "neon-compute-management-gateway"), nil); err != nil {
+		svc, err := kube.request(ctx, http.MethodGet, kube.path("service", service), nil)
+		if err != nil || !matchesGatewayService(svc, service, kube.namespace) {
 			jsonResponse(w, 503, record{"status": "unavailable"})
 			return
 		}

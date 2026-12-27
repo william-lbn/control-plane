@@ -1,14 +1,24 @@
-{{- $name := "neon-compute-management-gateway" -}}
+{{- $name := .Release.Name -}}
+{{- if or (gt (len $name) 53) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $name)) -}}
+{{- fail "Gateway release must be a valid Service DNS label" -}}
+{{- end -}}
+{{- $selector := dict "app.kubernetes.io/component" "compute-management-gateway" "app.kubernetes.io/instance" $name -}}
+{{- if .Release.IsUpgrade -}}
+{{- $current := lookup "apps/v1" "Deployment" .Release.Namespace $name -}}
+{{- if and $current (not (deepEqual $current.spec.selector.matchLabels $selector)) -}}
+{{- fail "Gateway selector change requires a separately qualified release" -}}
+{{- end -}}
+{{- end -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ $name }}
-  labels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/managed-by: Helm}
+  name: {{ $name | quote }}
+  labels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/managed-by: Helm}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ $name }}
+  name: {{ $name | quote }}
 rules:
   - apiGroups: [""]
     resources: [secrets, services]
@@ -17,31 +27,31 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $name }}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+  name: {{ $name | quote }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name | quote }}}
 subjects:
-  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+  - {kind: ServiceAccount, name: {{ $name | quote }}, namespace: {{ .Release.Namespace | quote }}}
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $name }}
-  labels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/managed-by: Helm}
+  name: {{ $name | quote }}
+  labels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/managed-by: Helm}
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 3
   selector:
-    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+    matchLabels: {{ $selector | toJson }}
   strategy:
     type: RollingUpdate
     rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   template:
     metadata:
-      labels: {app.kubernetes.io/name: {{ $name }}}
+      labels: {{ $selector | toJson }}
       annotations:
         neon-control/binary-sha256: {{ .Values.runtime.binarySha256 | quote }}
     spec:
-      serviceAccountName: {{ $name }}
+      serviceAccountName: {{ $name | quote }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{ toYaml . | nindent 8 }}
       {{- end }}
@@ -57,6 +67,7 @@ spec:
             - {name: management-tls, containerPort: 8443}
             - {name: health, containerPort: 8081}
           env:
+            - {name: NEON_COMPUTE_GATEWAY_SERVICE, value: {{ $name | quote }}}
             - name: NEON_KUBE_NAMESPACE
               value: {{ .Release.Namespace | quote }}
           resources:
@@ -84,11 +95,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}
-  labels: {app.kubernetes.io/name: {{ $name }}, app.kubernetes.io/managed-by: Helm}
+  name: {{ $name | quote }}
+  labels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/managed-by: Helm}
 spec:
   type: {{ .Values.service.type }}
-  selector: {app.kubernetes.io/name: {{ $name }}}
+  selector: {{ $selector | toJson }}
   ports:
     - name: management-tls
       port: 8443
