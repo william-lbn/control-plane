@@ -2,7 +2,7 @@
 
 ## 目标与当前状态
 
-对齐 Neon Managed Better Auth 的 Magic Link：启用开关、链接有效期 5–1440 分钟、新用户注册开关、真实邮件登录、可信回调和分支会话。本项目复用固定的 Better Auth 1.7.7 插件；不自行实现身份或签发邮件登录凭据。
+对齐 Neon Managed Better Auth 的 Magic Link：启用开关、链接有效期 5–1440 分钟、新用户注册开关、真实邮件登录、可信回调和分支会话。本项目复用[锁定版本的 Better Auth](../services/auth/package.json) 插件；不自行实现身份或签发邮件登录凭据。
 
 本地 Kubernetes 与真实 Linux UI 已通过，精确版本/失败修复/原 fixture 续测/八组结果见 [交付回执](DELIVERY-2026-10-14-LOCAL-MAGIC-LINK.md)。真实 PostgreSQL/SMTP 原生插件还验证摘要存储、300 秒期限、并发消费仅一成功、重放/过期拒绝、未知账号注册拒绝和恶意回调。公网 SMTP 和全链路可信 TLS 仍是独立门槛。
 
@@ -62,4 +62,4 @@ UI 的本地邮件工具只允许当前 Origin、精确分支 verify 路径的 U
 4. 执行 `auth-magic-link.spec.ts`：从 UI 启用并开放注册，真实 SMTP 新账号登录、重放和非法回调拒绝、同账号重新登录；从 UI 关闭注册并重新启用，未知邮箱不能建账号、已有账号仍可登录。
 5. 保存操作 ID、用户 ID、邮件 ID、失败原记录和截图；停用该测试分支 Auth 并将其 Compute 缩至 0。保留用户、数据、邮件和复测资料。
 
-参考：[Neon Magic Link](https://neon.com/docs/auth/guides/plugins/magic-link)、[Better Auth 1.7.7 Magic Link](https://better-auth.com/docs/plugins/magic-link)。完整 Admin/Organization/OAuth/MFA 与公网邮件准入不由本页单项测试替代。
+参考：[Neon Magic Link](https://neon.com/docs/auth/guides/plugins/magic-link)、[Better Auth Magic Link](https://better-auth.com/docs/plugins/magic-link)。完整 Admin/Organization/OAuth/MFA 与公网邮件准入不由本页单项测试替代。

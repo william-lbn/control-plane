@@ -1,4 +1,4 @@
-// Exact maintained Better Auth 1.7.7 methods. No caller chooses a plugin route.
+// Explicit allowlist of Better Auth methods. No caller chooses a plugin route.
 export const adminActions: Record<string,"GET"|"POST"> = {
   "admin/get-user":"GET", "admin/list-users":"GET",
   "admin/create-user":"POST", "admin/update-user":"POST",

@@ -2,7 +2,9 @@
 
 ## 1. 范围与状态
 
-使用 **Better Auth 1.7.7、node-postgres 8.23.1、Node 24** 的独立 TypeScript 运行时；控制 API、Worker、权限、操作调谐和生命周期仍由 Go/PostgreSQL 管理。依赖版本、完整性和许可证锁定，运行时不使用 Console 账号数据库。
+独立 TypeScript 运行时使用 **[锁定版本的 Better Auth](../services/auth/package.json)、node-postgres 8.23.1、Node 24**。Go 和 PostgreSQL 负责控制 API、Worker、权限和生命周期调和。依赖版本、完整性和许可证锁定，运行时不使用 Console 账号数据库。
+
+分支服务的 `driver_version` 记录控制面在上次成功启用或停用调和时维护的依赖版本，格式为 `better-auth-<版本>`。更新控制面不会批量改写旧记录。确认实际安装版本时，需将运行中 Pod 的镜像摘要追溯到构建来源及对应的 [npm 锁文件](../services/auth/package-lock.json)。
 
 对齐 [Neon 分支身份语义](https://neon.com/docs/auth/overview)、[Better Auth 会话](https://better-auth.com/docs/concepts/session-management)和 [JWT/JWKS](https://better-auth.com/docs/plugins/jwt)。不宣称与全部 Neon SaaS SDK 或商业特性兼容。
 

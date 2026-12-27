@@ -28,7 +28,7 @@ API/Worker 拆分已有源码和 Chart，验收方法见 WORKER-SPLIT.md。
 
 | 目标服务 | 官网语义 | 实现选择与约束 |
 | --- | --- | --- |
-| Managed Better Auth | 身份、会话、OAuth/JWKS 等在 neon_auth；分支 URL 与 token 隔离 | 实际锁定 Better Auth 1.7.7；独立 TS 服务，Go 控制与配置；不手写 OAuth/password 协议；外部 OAuth/SMTP 另验 |
+| Managed Better Auth | 身份、会话、OAuth/JWKS 等在 neon_auth；分支 URL 与 token 隔离 | [锁定版本的 Better Auth](../services/auth/package.json)；独立 TS 服务，Go 控制与配置；不手写 OAuth/password 协议；外部 OAuth/SMTP 另验 |
 | Data API | PostgREST compatible、JWT、RLS、HTTP 无长期 TCP | 独立 PostgREST 数据服务；非 owner/non-BYPASSRLS 连接、issuer/audience/JWKS 与 schema allowlist |
 | Functions | Node.js 24 JS/TS、microVM per isolate、长期服务、SSE/WS、cron/object trigger、随分支部署 | Go 调谐不可变 bundle；独立 Node runtime 与 microVM 隔离、egress/limits、调度/事件幂等与日志；普通共享控制服务进程执行不满足隔离目标 |
 | Object Storage | S3 compatible、private/public_read、预签名、文件视图随分支 | 产品桶与 Pageserver 桶分开；不可变 blobs + 随 PG Timeline 克隆的对象清单；S3 协议 Driver |

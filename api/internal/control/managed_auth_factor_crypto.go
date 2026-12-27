@@ -11,7 +11,7 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// This format is checked against the pinned Better Auth 1.7.7 implementation.
+// The compatibility fixture records the Better Auth 1.7.7 format.
 // Our provider config uses a single legacy secret, never a versioned keyring.
 const managedAuthFactorPlaintextLimit = 4096
 

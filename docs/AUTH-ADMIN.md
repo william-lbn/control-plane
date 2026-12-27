@@ -1,6 +1,6 @@
 # 应用用户管理员
 
-应用 Admin 使用固定 Better Auth 1.7.7，协议 0.26.0。它与 Console 账号、控制面组织、数据库角色和 JWT 的 PostgreSQL 角色相互独立。分支 `admin_enabled` 默认关闭；项目管理员发布该配置后，应用端仍必须用当前分支具有 `admin` 角色的应用会话访问管理接口。Console cookie、API key、邮箱或注册顺序均不能代替应用管理员身份。
+应用 Admin 使用[锁定版本的 Better Auth](../services/auth/package.json)，协议 0.26.0。它与 Console 账号、控制面组织、数据库角色和 JWT 的 PostgreSQL 角色相互独立。分支 `admin_enabled` 默认关闭；项目管理员发布该配置后，应用端仍必须用当前分支具有 `admin` 角色的应用会话访问管理接口。Console cookie、API key、邮箱或注册顺序均不能代替应用管理员身份。
 
 首次管理员可通过现有分支发布流程显式授予：先注册应用用户、读取其 ID，停用 Auth，然后开启管理员接口并填写“本次授予管理员的已有应用用户 ID”。此发布的 `admin_bootstrap_user_id` 必须是现有且未封禁的用户；授权与 SQL 安装代际在同一事务提交。原 Operation/代际重试不会重新授予已在应用内撤销的角色；后续新发布再次填写该 ID 才会重新授予。页面读取配置后清空这个命令输入，自动继承分支也清除授权命令。应用角色数据按普通用户数据复制，但会话、Cookie 和签名密钥仍遵守既有分支隔离。
 

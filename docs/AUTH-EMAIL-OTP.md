@@ -76,5 +76,5 @@ Actual UI deployment and version-bound evidence, automatic verification-method s
 ## Primary sources
 
 - [Neon Email OTP](https://neon.com/docs/auth/guides/plugins/email-otp)
-- [Better Auth Email OTP 1.7.7](https://better-auth.com/docs/plugins/email-otp)
+- [Better Auth Email OTP](https://better-auth.com/docs/plugins/email-otp)
 - [Existing local SMTP delivery contract](AUTH-EMAIL-RECOVERY.md)

@@ -2,7 +2,7 @@
 
 ## 1. 范围与兼容性
 
-本功能是自托管 Better Auth 的可选扩展，面向分支中的**应用用户**，不是控制台管理员 MFA。基于固定 Better Auth 1.7.7 插件；不开启 `two_factor_enabled` 时保持旧请求序列化与哈希兼容。当前版本的实际 Linux/UI 验收回执另见交付文档。
+本功能是自托管 Better Auth 的可选扩展，面向分支中的**应用用户**，不是控制台管理员 MFA。基于[锁定版本的 Better Auth](../services/auth/package.json) 插件；不开启 `two_factor_enabled` 时保持旧请求序列化与哈希兼容。当前版本的实际 Linux/UI 验收回执另见交付文档。
 
 Neon 官方 Auth 的分支身份目标参考 [官方概览](https://neon.com/docs/auth/overview)；本扩展不能视为 Neon 托管服务完全相同的实现。协议依据 [Better Auth 2FA](https://better-auth.com/docs/plugins/2fa)，实际行为以本仓库固定依赖与测试为准。
 

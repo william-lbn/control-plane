@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// The library targeted by this driver on enable and disable. The installed
+// runtime must be verified separately against the branch image digest.
+const managedAuthDriverVersion = "better-auth-1.7.32"
+
 //go:embed assets/auth-schema.sql
 var managedAuthSchema string
 
@@ -495,7 +499,7 @@ func (s *server) reconcileManagedAuth(ctx context.Context, id, worker, action st
 			if tag.RowsAffected() != 1 {
 				return errLeaseLost
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO branch_service_instances(branch_id,service_kind,desired_state,observed_state,driver_version,public_endpoint,version,last_observed_at) VALUES($1,'auth',$2,$2,'better-auth-1.7.7',$3,$4,now()) ON CONFLICT(branch_id,service_kind) DO UPDATE SET desired_state=$2,observed_state=$2,driver_version='better-auth-1.7.7',public_endpoint=$3,version=$4,last_observed_at=now()`, p.BranchID, state, managedAuthBase(p.BranchID), p.Generation)
+			_, err = tx.Exec(ctx, `INSERT INTO branch_service_instances(branch_id,service_kind,desired_state,observed_state,driver_version,public_endpoint,version,last_observed_at) VALUES($1,'auth',$2,$2,$5,$3,$4,now()) ON CONFLICT(branch_id,service_kind) DO UPDATE SET desired_state=$2,observed_state=$2,driver_version=EXCLUDED.driver_version,public_endpoint=$3,version=$4,last_observed_at=now()`, p.BranchID, state, managedAuthBase(p.BranchID), p.Generation, managedAuthDriverVersion)
 			if err != nil {
 				return err
 			}

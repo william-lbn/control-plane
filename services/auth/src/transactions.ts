@@ -25,8 +25,8 @@ const rejections: Record<string, { status: number; code: string; message: string
 
 // The maintained plugin has multi-query mutations and nested transactions.
 // Buffer the HTTP outcome until one outer transaction commits, preserving its
-// own nested transactions as savepoints. Rate-limit writes remain autocommit:
-// Better Auth 1.7.7 consumes them before endpoint/session database work.
+// own nested transactions as savepoints. Rate-limit writes use autocommit
+// so a rejected request still counts when the endpoint transaction rolls back.
 export function transactionalAuthDatabase(pool: Pool) {
   const scopes = new AsyncLocalStorage<Scope>();
   const database = new Proxy(pool, {
