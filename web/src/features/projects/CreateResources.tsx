@@ -818,6 +818,7 @@ export function CreateResource({
                 limits={managedRuntime.bounds}
                 memoryStep={managedRuntime.memory_slot_mib}
                 birth={birthChoices(managedRuntime)}
+                defaults={managedRuntime.default_bounds}
                 disabled={busy || !!operation}
                 onChange={(next) => {
                   if (validBirthSizing(next, managedRuntime)) drafts.current.set(runtimeKey, next);

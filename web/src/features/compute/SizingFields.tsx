@@ -4,12 +4,14 @@ import {
   isFixedSize,
   matchesBirthRange,
   memoryChoicesForMode,
+  rememberedSizing,
   resourceRange,
   sizingIssue,
   sizingModes,
   sizingSummary,
+  sizingTransition,
 } from './sizing';
-import type { BirthChoices, Bounds } from './sizing';
+import type { BirthChoices, Bounds, ModeDrafts } from './sizing';
 
 export function SizingFields({
   value,
@@ -17,6 +19,7 @@ export function SizingFields({
   memoryStep,
   memoryTargets,
   birth,
+  defaults,
   cpuLocked = false,
   disabled,
   onChange,
@@ -26,6 +29,7 @@ export function SizingFields({
   memoryStep: number;
   memoryTargets?: number[];
   birth?: BirthChoices;
+  defaults?: Bounds;
   cpuLocked?: boolean;
   disabled: boolean;
   onChange: (bounds: Bounds) => void;
@@ -37,26 +41,30 @@ export function SizingFields({
   const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits);
   const modes = sizingModes(limits, cpuLocked, birth);
   const issue = sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked, birth);
-  function selectMode(nextFixed: boolean) {
-    const next = nextFixed
-      ? fixedBounds({
-          ...value,
-          min_cpu_milli: Math.max(value.min_cpu_milli, birth?.maxCPUFloor ?? limits.min_cpu_milli),
-        })
-      : { ...value, max_cpu_milli: limits.max_cpu_milli, max_memory_mib: limits.max_memory_mib };
-    if (birth) {
-      const available = memoryChoicesForMode(birth.ranges, nextFixed, limits);
-      if (!available.length) return;
-      if (!matchesBirthRange(next, available)) Object.assign(next, available[0]);
-      if (
-        !nextFixed &&
-        next.min_memory_mib === next.max_memory_mib &&
-        next.min_cpu_milli === next.max_cpu_milli
-      )
-        next.min_cpu_milli = limits.min_cpu_milli;
-    }
-    setFixed(nextFixed);
+  const policy = { limits, memoryStep, memoryTargets, cpuLocked, birth };
+  const [drafts, setDrafts] = useState<ModeDrafts>({});
+  const [review, setReview] = useState(false);
+  const initial = defaults && rememberedSizing(defaults, isFixedSize(defaults), policy);
+  const change = sizingTransition(value, fixed, drafts, policy);
+  function edit(next: Bounds) {
+    setReview(false);
     onChange(next);
+  }
+  function restoreDefault() {
+    if (!initial || disabled) return;
+    setDrafts({});
+    setFixed(isFixedSize(initial));
+    edit(initial);
+  }
+  function selectMode(nextFixed: boolean, confirmed = false) {
+    if (disabled || nextFixed === fixed || !change) return;
+    if (change.increase && !confirmed) {
+      setReview(true);
+      return;
+    }
+    setDrafts(change.drafts);
+    setFixed(nextFixed);
+    edit(change.value);
   }
   function field(
     key: keyof Bounds,
@@ -84,7 +92,7 @@ export function SizingFields({
           readOnly={min === max || (cpu && cpuLocked)}
           onChange={(event) => {
             const result = { ...value, [key]: Number(event.target.value) * scale };
-            onChange(fixed ? fixedBounds(result) : result);
+            edit(fixed ? fixedBounds(result) : result);
           }}
         />
       </label>
@@ -98,7 +106,7 @@ export function SizingFields({
           aria-label="计算资源模式"
           aria-describedby={description}
           value={fixed ? 'fixed' : 'auto'}
-          disabled={disabled}
+          disabled={disabled || !change}
           onChange={(event) => selectMode(event.target.value === 'fixed')}
         >
           <option value="fixed" disabled={!modes.fixed}>
@@ -109,6 +117,22 @@ export function SizingFields({
           </option>
         </select>
       </label>
+      {review && change?.increase && (
+        <div>
+          <p role="status">切换后资源上限会提高。当前设置尚未改变。</p>
+          <button
+            className="button"
+            type="button"
+            onClick={() => selectMode(!fixed, true)}
+            disabled={disabled}
+          >
+            切换到{fixed ? '自动伸缩' : '固定规格'} · {resourceRange(change.value)}
+          </button>
+          <button className="button" type="button" onClick={() => setReview(false)}>
+            保持当前设置
+          </button>
+        </div>
+      )}
       {field(
         'min_cpu_milli',
         fixed ? 'CPU' : '最小 CPU',
@@ -137,7 +161,7 @@ export function SizingFields({
             value={choices.findIndex((p) => matchesBirthRange(value, [p]))}
             onChange={(event) => {
               const pair = choices[Number(event.target.value)];
-              if (pair) onChange({ ...value, ...pair });
+              if (pair) edit({ ...value, ...pair });
             }}
           >
             {choices.map((p, i) => (
@@ -182,6 +206,11 @@ export function SizingFields({
         </p>
         <div id={helpId}>
           <p>可选边界为 {resourceRange(limits)}。</p>
+          {initial && (
+            <button className="button" type="button" onClick={restoreDefault} disabled={disabled}>
+              恢复默认值 · {resourceRange(initial)}
+            </button>
+          )}
           {birth && birth.maxCPUFloor > limits.min_cpu_milli && (
             <p>CPU 上限至少为 {birth.maxCPUFloor / 1000} vCPU。</p>
           )}

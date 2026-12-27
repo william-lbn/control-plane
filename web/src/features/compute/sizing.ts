@@ -197,3 +197,60 @@ export function sizingModes(limits: Bounds, cpuLocked: boolean, birth?: BirthCho
     auto: !isFixedSize(limits) && available(false),
   };
 }
+
+export type ModeDrafts = { fixed?: Bounds; auto?: Bounds };
+type SizingPolicy = {
+  limits: Bounds;
+  memoryStep: number;
+  memoryTargets?: number[];
+  cpuLocked: boolean;
+  birth?: BirthChoices;
+};
+
+export function rememberedSizing(draft: Bounds | undefined, fixed: boolean, policy: SizingPolicy) {
+  const { limits, memoryStep, memoryTargets, cpuLocked, birth } = policy;
+  // Equal bounds can be a deliberate choice in the automatic editor.
+  if (!draft || (fixed && !isFixedSize(draft))) return;
+  const modes = sizingModes(limits, cpuLocked, birth);
+  if (!(fixed ? modes.fixed : modes.auto)) return;
+  if (birth && !matchesBirthRange(draft, memoryChoicesForMode(birth.ranges, fixed, limits))) return;
+  if (sizingIssue(draft, limits, memoryStep, memoryTargets, cpuLocked, birth)) return;
+  return { ...draft };
+}
+
+export function sizingTransition(
+  value: Bounds,
+  fixed: boolean,
+  drafts: ModeDrafts,
+  policy: SizingPolicy,
+) {
+  const current = rememberedSizing(value, fixed, policy);
+  if (!current) return;
+  const { birth, limits, memoryTargets } = policy;
+  const restore = (candidate?: Bounds) => rememberedSizing(candidate, !fixed, policy);
+  const saved = restore(fixed ? drafts.auto : drafts.fixed);
+  const base = fixed
+    ? current
+    : fixedBounds({
+        ...current,
+        min_cpu_milli: Math.max(current.min_cpu_milli, birth?.maxCPUFloor ?? limits.min_cpu_milli),
+      });
+  let next = saved ?? restore(base);
+  if (!next) {
+    const pairs = birth
+      ? memoryChoicesForMode(birth.ranges, !fixed, limits)
+      : memoryTargets?.map((mib) => ({ min_memory_mib: mib, max_memory_mib: mib }));
+    for (const pair of pairs ?? []) {
+      const choice = restore({ ...base, ...pair });
+      if (choice && (!next || choice.max_memory_mib < next.max_memory_mib)) next = choice;
+    }
+  }
+  if (!next) return;
+  const increase =
+    next.max_cpu_milli > current.max_cpu_milli || next.max_memory_mib > current.max_memory_mib;
+  return {
+    value: next,
+    drafts: fixed ? { fixed: current, auto: next } : { fixed: next, auto: current },
+    increase,
+  };
+}
