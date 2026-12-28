@@ -33,26 +33,27 @@ type pilotCatalog struct {
 	SHA256 string `json:"sha256"`
 }
 type computePilot struct {
-	Version      string       `json:"apiVersion"`
-	Namespace    string       `json:"namespace"`
-	Release      string       `json:"release"`
-	API          pilotObject  `json:"api"`
-	Worker       pilotObject  `json:"worker"`
-	Image        string       `json:"image"`
-	Public       pilotCatalog `json:"publicCatalog"`
-	Candidate    string       `json:"candidateSHA256"`
-	Actor        string       `json:"actor"`
-	OwnerKey     string       `json:"ownerKeyID"`
-	Organization string       `json:"organization"`
-	Project      string       `json:"project"`
-	Name         string       `json:"projectName"`
-	Key          string       `json:"requestKey"`
-	Flavor       string       `json:"flavor"`
-	PG           uint32       `json:"postgresVersion"`
-	Region       string       `json:"region"`
-	Bounds       createBounds `json:"bounds"`
-	Nodes        []string     `json:"nodes"`
-	Expires      int64        `json:"expiresUnix"`
+	Compact      *compactPilotMaterial `json:"compact,omitempty"`
+	Version      string                `json:"apiVersion"`
+	Namespace    string                `json:"namespace"`
+	Release      string                `json:"release"`
+	API          pilotObject           `json:"api"`
+	Worker       pilotObject           `json:"worker"`
+	Image        string                `json:"image"`
+	Public       pilotCatalog          `json:"publicCatalog"`
+	Candidate    string                `json:"candidateSHA256"`
+	Actor        string                `json:"actor"`
+	OwnerKey     string                `json:"ownerKeyID"`
+	Organization string                `json:"organization"`
+	Project      string                `json:"project"`
+	Name         string                `json:"projectName"`
+	Key          string                `json:"requestKey"`
+	Flavor       string                `json:"flavor"`
+	PG           uint32                `json:"postgresVersion"`
+	Region       string                `json:"region"`
+	Bounds       createBounds          `json:"bounds"`
+	Nodes        []string              `json:"nodes"`
+	Expires      int64                 `json:"expiresUnix"`
 }
 
 func pilotSHA(raw []byte) string { v := sha256.Sum256(raw); return hex.EncodeToString(v[:]) }
@@ -74,7 +75,7 @@ func (p computePilot) valid(now time.Time) error {
 	if !p.validPilotSelection() || !dsgaPlanNamespace.MatchString(p.Namespace) || !dsgaPlanNamespace.MatchString(p.Release) ||
 		!id.MatchString(p.Actor) || !id.MatchString(p.OwnerKey) || !id.MatchString(p.Organization) || !validName(p.Name, 64) || !validDSGAFlavorID(p.Flavor) ||
 		!dsgaSupportedPostgresVersion(p.PG) || !dsgaPlanNamespace.MatchString(p.Region) ||
-		!regexp.MustCompile(`^pilot-[a-f0-9]{32}$`).MatchString(p.Key) || p.Project != "prj_"+stableSuffix(p.Actor, "POST:/organizations/"+p.Organization+"/projects", p.Key) ||
+		!regexp.MustCompile(`^pilot-[a-f0-9]{32}$`).MatchString(p.Key) || p.Project != "prj_"+stableSuffix(p.Actor, p.projectScope(), p.Key) ||
 		!dsgaPinnedImage.MatchString(p.Image) || !hash.MatchString(p.Public.SHA256) || !hash.MatchString(p.Candidate) || p.Public.SHA256 == p.Candidate ||
 		p.Expires <= now.Unix() || p.Expires > now.Add(24*time.Hour).Unix() || len(p.Nodes) == 0 || len(p.Nodes) > 128 {
 		if p.Version == ordinaryPilotVersion {
@@ -106,7 +107,7 @@ func (p computePilot) checkCatalog(public, candidate []byte) error {
 	}
 	var original, next dsgaRuntimeCatalog
 	if decodeDSGAObject(public, &original) != nil || decodeDSGAObject(candidate, &next) != nil || original.ProtocolVersion != 3 || next.ProtocolVersion != 3 ||
-		len(next.Releases) != len(original.Releases)+1 || !reflect.DeepEqual(next.Releases[:len(original.Releases)], original.Releases) {
+		len(next.Releases) != len(original.Releases)+1 || !p.originalPilotRows(original.Releases, next.Releases[:len(original.Releases)]) {
 		return errors.New("pilot must append exactly one private policy to the original Catalog")
 	}
 	trial := next.Releases[len(original.Releases)]
@@ -131,7 +132,11 @@ func (p computePilot) checkCatalog(public, candidate []byte) error {
 		if base.Creation.FlavorID != "standard" || !base.DefaultFlavor {
 			continue
 		}
-		matched = pilotProjection(base, trial)
+		if p.Version == compactPilotVersion {
+			matched = p.compactProjection(base, trial)
+		} else {
+			matched = pilotProjection(base, trial)
+		}
 	}
 	if !matched {
 		return errors.New("private policy changes the original image, placement, storage, supply or authority")
@@ -140,10 +145,17 @@ func (p computePilot) checkCatalog(public, candidate []byte) error {
 	if err != nil || !reflect.DeepEqual(policy, trial) {
 		return errors.New("native private Catalog selection differs")
 	}
+	if _, err := p.pilotFrozen(policy); err != nil {
+		return errors.New("fixed qualification cannot reproduce the selected birth plan")
+	}
 	return nil
 }
 
 func pilotProjection(base, trial dsgaProjectPolicy) bool {
+	return projectFixedPilot(base, trial, nil)
+}
+
+func projectFixedPilot(base, trial dsgaProjectPolicy, compact *compactPilotMaterial) bool {
 	raw, err := json.Marshal(base)
 	if err != nil {
 		return false
@@ -203,6 +215,17 @@ func pilotProjection(base, trial dsgaProjectPolicy) bool {
 	x.supply().HostLeases = leases
 	x.supply().Automatic = t.supply().Automatic
 	x.supply().Targets = t.supply().Targets
+	if compact != nil {
+		// Only the verified Compact release can supply these birth assets.
+		// Keep service accounts, Runner, placement rules, storage and issuer
+		// inherited from the actual site. Never accept a replacement row.
+		expected.Creation.Image = compact.Guest
+		x.KernelImage = compact.Kernel
+		x.CompactBoot = t.CompactBoot
+		x.GenericGuest.PostgresBirth = t.GenericGuest.PostgresBirth
+		x.GenericGuest.PolicyTemplates = t.GenericGuest.PolicyTemplates
+		return sameOrdinaryPolicy(expected, trial)
+	}
 	return reflect.DeepEqual(expected, trial)
 }
 
@@ -313,12 +336,55 @@ func boundedPilotFile(path string, max int64) ([]byte, error) {
 	return b, nil
 }
 
-func pilotPlanMatches(raw []byte, selected dsgaCreationPolicy) bool {
-	var plan dsgaCreationPlan
-	return decodeDSGAObject(raw, &plan) == nil && plan.PostgresVersion == selected.PostgresVersion && plan.Namespace == selected.Namespace &&
-		plan.Image == selected.Image && plan.FlavorID == selected.FlavorID && plan.NativeBootstrapVersion == selected.NativeBootstrapVersion &&
-		plan.MemorySlotBytes == selected.MemorySlotBytes && plan.Budget == selected.Budget && plan.Storage == selected.Storage &&
-		plan.LogicalBufferDemand == selected.LogicalBufferDemand && plan.SlotWALKeepMiB == selected.SlotWALKeepMiB && reflect.DeepEqual(plan.VM, selected.VM)
+// Use the complete draft for both fixed and elastic selections. Filtering by
+// the hash in WHERE would make a conflicting reservation look absent. Keep
+// the producer's exclusive lock inside its own transaction.
+func (p computePilot) previousAcceptance(ctx context.Context, tx pgx.Tx, requestHash string, selected dsgaProjectPolicy) (bool, error) {
+	var previous []byte
+	var bound, accepted bool
+	err := tx.QueryRow(ctx, `SELECT draft,
+   request_hash=$3 AND org_id=$4 AND scope=$5 AND base_action='create_project',
+   accepted_id IS NOT NULL
+ FROM dsga_creation_reservations WHERE actor_id=$1 AND key_hash=$2`,
+		p.Actor, keyHash(p.Key), requestHash, p.Organization, p.projectScope()).Scan(&previous, &bound, &accepted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.New("cannot verify original qualification reservation")
+	}
+	if !bound {
+		return false, errors.New("previous request belongs to another qualification scope")
+	}
+	if _, ok := p.matchesPilotRecord(previous, selected, false); !ok {
+		return false, errors.New("previous request belongs to another frozen qualification plan")
+	}
+	return accepted, nil
+}
+
+// The reservation stores the base action. Only the operation stores the
+// versioned DSGA action. Read the three records in the same database snapshot
+// so a different request, credential reference or operation cannot count.
+func (p computePilot) readAcceptance(ctx context.Context, db *pgxpool.Pool, operation, requestHash string) ([]byte, error) {
+	var raw []byte
+	err := db.QueryRow(ctx, `SELECT o.payload
+ FROM dsga_creation_reservations r
+ JOIN idempotency_keys i ON i.actor_id=r.actor_id AND i.key_hash=r.key_hash
+   AND i.request_hash=r.request_hash AND i.operation_id=r.operation_id
+ JOIN operations o ON o.id=r.operation_id AND o.id=r.accepted_id AND o.actor_id=r.actor_id
+ WHERE r.actor_id=$1 AND r.key_hash=$2 AND r.request_hash=$3
+   AND r.org_id=$4 AND r.scope=$5 AND r.base_action='create_project'
+   AND o.id=$6 AND o.project_id=$7 AND o.resource_id=$7 AND o.resource_type='project'
+   AND o.action='create_project_dsga_v1'
+   AND (o.payload - 'dsga_creation')=(r.draft->'payload')
+   AND ((o.payload->'dsga_creation') - 'credentials')=(r.draft->'plan')
+   AND (o.payload#>'{dsga_creation,credentials}')=r.credential_reference`,
+		p.Actor, keyHash(p.Key), requestHash, p.Organization, p.projectScope(), operation, p.Project).Scan(&raw)
+	return raw, err
+}
+
+func (p computePilot) projectScope() string {
+	return "POST:/organizations/" + p.Organization + "/projects"
 }
 
 // RunComputePilot submits one authenticated request in memory. It never starts an HTTP
@@ -390,6 +456,7 @@ func RunComputePilot(ctx context.Context) error {
 		return err
 	}
 	body := projectCreateRequest{Name: p.Name, Password: strings.TrimSuffix(string(password), "\n"), DefaultBranchName: "main", RegionID: p.Region, FlavorID: p.Flavor, PostgresVersion: int(p.PG), Autoscaling: &p.Bounds}
+	requestHash := s.createRequestHash(p.projectScope(), body)
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -433,22 +500,21 @@ func RunComputePilot(ctx context.Context) error {
 			gateErr = errors.New("dedicated qualification organization has unrelated projects or is unavailable")
 			return
 		}
-		var previous []byte
-		query := "SELECT draft->'plan' FROM dsga_creation_reservations WHERE actor_id=$1 AND key_hash=$2"
-		if p.Version == ordinaryPilotVersion {
-			query = "SELECT draft FROM dsga_creation_reservations WHERE actor_id=$1 AND key_hash=$2"
-		}
-		e = tx.QueryRow(ctx, query, p.Actor, keyHash(p.Key)).Scan(&previous)
-		matches := errors.Is(e, pgx.ErrNoRows)
-		if e == nil {
-			_, matches = p.matchesPilotRecord(previous, selected, false)
-		}
-		if !matches {
-			gateErr = errors.New("previous request belongs to another frozen qualification plan")
+		accepted, e := p.previousAcceptance(ctx, tx, requestHash, selected)
+		if e != nil {
+			gateErr = e
 			return
 		}
 		if !time.Now().Before(time.Unix(p.Expires, 0)) {
 			gateErr = errors.New("qualification window closed")
+			return
+		}
+		if accepted {
+			// Never enter creation again for an accepted original. The final
+			// read below binds its exact operation to the original reservation.
+			if !s.replayCreate(w, r, p.Key, requestHash, "", "project") {
+				gateErr = errors.New("accepted request has no replay record; inspect the original operation")
+			}
 			return
 		}
 		s.createProject(w, r)
@@ -466,12 +532,7 @@ func RunComputePilot(ctx context.Context) error {
 	if err = json.Unmarshal(recorder.Body.Bytes(), &out); err != nil || out.Resource.ID != p.Project || out.Operation.ID == "" {
 		return errors.New("accepted project receipt differs; retain the original key")
 	}
-	query := "SELECT payload->'dsga_creation' FROM operations WHERE id=$1 AND project_id=$2 AND action='create_project'"
-	if p.Version == ordinaryPilotVersion {
-		query = "SELECT payload FROM operations WHERE id=$1 AND project_id=$2 AND action='create_project_dsga_v1'"
-	}
-	var rawOperation []byte
-	err = db.QueryRow(ctx, query, out.Operation.ID, p.Project).Scan(&rawOperation)
+	rawOperation, err := p.readAcceptance(ctx, db, out.Operation.ID, requestHash)
 	frozen, matches := p.matchesPilotRecord(rawOperation, selected, true)
 	if err != nil || !matches {
 		return errors.New("accepted operation's original plan differs; retain the original request and inspect it")

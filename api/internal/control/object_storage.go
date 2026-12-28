@@ -522,11 +522,9 @@ func (s *server) storageObjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err = tx.Exec(r.Context(), `INSERT INTO neon_storage.objects(bucket,key,blob_key,sha256,size,content_type,metadata,checksums) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(bucket,key) DO UPDATE SET blob_key=$3,sha256=$4,size=$5,content_type=$6,metadata=$7,checksums=$8,tags='[]'::jsonb,response_headers='{}'::jsonb,part_layout='[]'::jsonb,checksum_policy='{}'::jsonb,updated_at=now()`, bucket, key, blob, digest, data.Size, contentType, metadata, data.storedChecksums())
+	var eventID string
 	if err == nil {
-		err = s.publishStorageFunctionEvent(r.Context(), tx, p, bucket, key, digest, data.Size)
-	}
-	if err == nil {
-		err = tx.Commit(r.Context())
+		eventID, err = s.commitStorageObject(r.Context(), tx, p, bucket, key, digest, data.Size)
 	}
 	if err != nil {
 		s.storageFailure(w, r, err)
@@ -535,7 +533,17 @@ func (s *server) storageObjects(w http.ResponseWriter, r *http.Request) {
 	close()
 	s.audit(r.Context(), userFrom(r).ID, "put_object", "object_storage", p.BranchID, "succeeded", requestID(r))
 	w.Header().Set("ETag", `"`+digest+`"`)
-	jsonResponse(w, 200, record{"key": key, "sha256": digest, "size": data.Size})
+	jsonResponse(w, 200, storagePutReceipt(key, digest, data.Size, eventID))
+}
+
+// Omit the field when there was no matching trigger. A committed event
+// identifies the outbox entry, not successful delivery to any function.
+func storagePutReceipt(key, digest string, size int64, eventID string) record {
+	receipt := record{"key": key, "sha256": digest, "size": size}
+	if eventID != "" {
+		receipt["object_event_id"] = eventID
+	}
+	return receipt
 }
 func storageWriteCondition(w http.ResponseWriter, r *http.Request, previous string) bool {
 	if r.Header.Get("If-None-Match") == "*" && r.Method == http.MethodPut {

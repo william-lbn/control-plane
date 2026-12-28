@@ -218,6 +218,25 @@ export function rememberedSizing(draft: Bounds | undefined, fixed: boolean, poli
   return { ...draft };
 }
 
+// Only offer a smaller start for a valid creation draft. Automatic mode keeps
+// both ceilings. The low and high ends of a memory pair qualify together.
+export function smallerStart(value: Bounds, fixed: boolean, policy: SizingPolicy) {
+  const { birth, limits, cpuLocked, memoryTargets } = policy;
+  if (!birth || cpuLocked || memoryTargets || !rememberedSizing(value, fixed, policy)) return;
+  const cpu = fixed ? birth.maxCPUFloor : limits.min_cpu_milli;
+  if (cpu > value.min_cpu_milli) return;
+  let memory = value.min_memory_mib;
+  for (const pair of birth.ranges) {
+    const high = fixed ? pair.min_memory_mib : value.max_memory_mib;
+    if (pair.max_memory_mib === high && pair.min_memory_mib < memory) {
+      memory = pair.min_memory_mib;
+    }
+  }
+  if (cpu === value.min_cpu_milli && memory === value.min_memory_mib) return;
+  const next = { ...value, min_cpu_milli: cpu, min_memory_mib: memory };
+  return rememberedSizing(fixed ? fixedBounds(next) : next, fixed, policy);
+}
+
 export function sizingTransition(
   value: Bounds,
   fixed: boolean,

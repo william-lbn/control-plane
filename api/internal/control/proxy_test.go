@@ -18,6 +18,32 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+func TestPublicQueryRequiresVerifiedProxyTransport(t *testing.T) {
+	for _, mode := range []string{"", "lab-insecure", "require", "verify-full"} {
+		for _, transport := range []string{"", "tls", "verified_tls", "unknown"} {
+			result := sqlResult{Columns: []string{"answer"}, Rows: [][]any{{1}}, Command: "SELECT 1", transport: transport}
+			wire, err := json.Marshal(result.publicQuery(mode))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := map[string]any{}
+			if err = json.Unmarshal(wire, &fields); err != nil {
+				t.Fatal(err)
+			}
+			want := transport == "verified_tls" && mode == "verify-full"
+			got, present := fields["proxy_tls_mode"]
+			if present != want || (present && got != mode) {
+				t.Fatalf("incorrect assurance for mode=%q transport=%q", mode, transport)
+			}
+			delete(fields, "proxy_tls_mode")
+			stable, err := json.Marshal(fields)
+			if err != nil || string(stable) != `{"columns":["answer"],"command":"SELECT 1","rows":[[1]],"truncated":false}` {
+				t.Fatalf("query response changed or disclosed internal transport state")
+			}
+		}
+	}
+}
+
 func TestSQLConnectionBudget(t *testing.T) {
 	for _, tc := range []struct {
 		value string

@@ -88,6 +88,11 @@ export function ObjectStorage({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [publication, setPublication] = useState<{
+    bucketPath: string;
+    key: string;
+    id: string;
+  } | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
   const epoch = useRef(0);
   const tracking = useRef<AbortController | null>(null);
@@ -95,12 +100,13 @@ export function ObjectStorage({
   const path = `${projectPath(projectId)}/branches/${encodeURIComponent(branch)}/storage`;
   const bucketPath = `${path}/buckets/${encodeURIComponent(bucket)}`;
   useEffect(() => {
+    setPublication(null);
     setSettingsKey(null);
     setCORSETag('');
     setCORSJSON('[]');
     setObjectMetadata(null);
     setUploadCapability(null);
-  }, [branch, bucket]);
+  }, [branch, bucket, projectId]);
   async function loadState(current: number) {
     const value = await api<Instance>(path);
     if (epoch.current !== current) return;
@@ -307,28 +313,45 @@ export function ObjectStorage({
       return;
     }
     await run(async (current) => {
+      setPublication(null);
       setNotice('正在按块计算文件 SHA-256…');
       const digest = await storageBlobDigest(file);
       if (epoch.current !== current) return;
-      const receipt = await api<{ sha256: string; size: number }>(
-        `${bucketPath}/objects?${new URLSearchParams({ key })}`,
-        {
-          method: 'PUT',
-          headers: {
-            'Content-Type': file.type || 'application/octet-stream',
-            'X-Neon-Object-Metadata': JSON.stringify(JSON.parse(metadataJSON)),
-            'X-Amz-Checksum-Sha256': digest.base64,
-            ...(overwrite ? { 'If-Match': `"${existing!.sha256}"` } : { 'If-None-Match': '*' }),
-          },
-          body: file,
+      const receipt = await api<{
+        key: string;
+        sha256: string;
+        size: number;
+        object_event_id?: string;
+      }>(`${bucketPath}/objects?${new URLSearchParams({ key })}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Neon-Object-Metadata': JSON.stringify(JSON.parse(metadataJSON)),
+          'X-Amz-Checksum-Sha256': digest.base64,
+          ...(overwrite ? { 'If-Match': `"${existing!.sha256}"` } : { 'If-None-Match': '*' }),
         },
-      );
-      if (receipt.sha256 !== digest.hex || receipt.size !== file.size)
+        body: file,
+      });
+      if (
+        receipt.key !== key ||
+        receipt.sha256 !== digest.hex ||
+        receipt.size !== file.size ||
+        (receipt.object_event_id !== undefined &&
+          (typeof receipt.object_event_id !== 'string' ||
+            !/^soe_[0-9a-f]{32}$/.test(receipt.object_event_id)))
+      )
         throw Error('上传回执与原文件不符，请保留原文件并读取对象状态。');
       if (epoch.current !== current) return;
-      await loadObjects(current);
-      await loadBuckets(current);
+      // Keep the durable receipt even if refreshing the directory later fails.
+      if (receipt.object_event_id) setPublication({ bucketPath, key, id: receipt.object_event_id });
       setNotice('上传已完成，SHA-256 和目录已提交');
+      try {
+        await loadObjects(current);
+        if (epoch.current === current) await loadBuckets(current);
+      } catch {
+        if (epoch.current === current)
+          setNotice('上传已完成，目录刷新失败。请刷新目录查看原对象，无需再次上传。');
+      }
     });
   }
   async function loadCORS() {
@@ -576,6 +599,17 @@ export function ObjectStorage({
             {operation.id} · {operation.state}
             {operation.error_code && ` · ${operation.error_code}`}
           </p>
+        )}
+        {publication?.bucketPath === bucketPath && (
+          <section className="storage-notice" aria-label="最近上传的对象事件" role="status">
+            <div>
+              已登记对象事件 · <strong>{publication.key}</strong>
+            </div>
+            <code data-testid="storage-object-event-id">{publication.id}</code>
+            <div>
+              可在函数的对象触发器中按事件号查询原调用。函数处理结果以调用记录和业务回执为准。
+            </div>
+          </section>
         )}
         {notice && (
           <p className="storage-notice" role="status" data-testid="storage-notice">

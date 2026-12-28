@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -462,6 +463,23 @@ type triggerInvocationCursor struct {
 	ID      string    `json:"id"`
 }
 
+// An explicit original event lookup and chronological paging are distinct.
+// Never broaden a malformed lookup into the trigger's entire history.
+func originalStorageEventFilter(raw string) (string, bool) {
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return "", false
+	}
+	values, requested := q["original_object_event_id"]
+	if !requested {
+		return "", true
+	}
+	if len(values) != 1 || q.Has("after") || !storageEventIDPattern.MatchString(values[0]) {
+		return "", false
+	}
+	return values[0], true
+}
+
 func (s *server) functionTriggerInvocations(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.functionReadBranch(w, r) {
@@ -481,6 +499,11 @@ func (s *server) functionTriggerInvocations(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	eventID, valid := originalStorageEventFilter(r.URL.RawQuery)
+	if !valid {
+		fail(w, r, 422, "invalid_object_event", "Expected one original object event ID without a cursor")
+		return
+	}
 	cursor := triggerInvocationCursor{Branch: branch, Trigger: id, At: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC), ID: "~"}
 	if raw := r.URL.Query().Get("after"); raw != "" {
 		body, err := base64.RawURLEncoding.DecodeString(raw)
@@ -489,11 +512,19 @@ func (s *server) functionTriggerInvocations(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	// Reuse the exporter's deterministic primary key. A redrive or a
+	// same-named object from another upload cannot satisfy this lookup.
+	args := []any{project, branch, id, cursor.At, cursor.ID, limit + 1}
+	match := ""
+	if eventID != "" {
+		match = " AND i.id=$7 AND i.object_event_id=$8 AND i.parent_invocation_id IS NULL"
+		args = append(args, storageEventInvocationID(project, branch, eventID, id), eventID)
+	}
 	items, err := s.many(r.Context(), `SELECT i.id,i.id AS version_token,i.trigger_id,i.trigger_generation::text AS trigger_version_token,i.scheduled_at,i.state,i.attempts,i.request_event_id,i.application_status,i.response_bytes,i.error_code,i.admitted_at,i.started_at,i.finished_at,COALESCE(i.snapshot->>'type','schedule') AS type,i.object_event_id,i.parent_invocation_id,COALESCE(i.snapshot->>'logical_invocation_id',i.id) AS logical_invocation_id,i.snapshot->'object' AS object,
  EXISTS(SELECT 1 FROM function_trigger_invocations c WHERE c.parent_invocation_id=COALESCE(i.parent_invocation_id,i.id) AND c.state='succeeded') AS redrive_succeeded,
  EXISTS(SELECT 1 FROM function_trigger_invocations c WHERE c.parent_invocation_id=COALESCE(i.parent_invocation_id,i.id) AND c.state IN ('queued','dispatching')) AS redrive_active,
  (SELECT count(*) FROM function_trigger_invocations c WHERE c.parent_invocation_id=COALESCE(i.parent_invocation_id,i.id)) AS redrive_count
- FROM function_trigger_invocations i WHERE i.project_id=$1 AND i.branch_id=$2 AND i.trigger_id=$3 AND (i.scheduled_at,i.id)<($4,$5) ORDER BY i.scheduled_at DESC,i.id DESC LIMIT $6`, project, branch, id, cursor.At, cursor.ID, limit+1)
+ FROM function_trigger_invocations i WHERE i.project_id=$1 AND i.branch_id=$2 AND i.trigger_id=$3 AND (i.scheduled_at,i.id)<($4,$5)`+match+` ORDER BY i.scheduled_at DESC,i.id DESC LIMIT $6`, args...)
 	if err != nil {
 		fail(w, r, 503, "metadata_unavailable", "Invocation journal unavailable")
 		return
@@ -505,5 +536,9 @@ func (s *server) functionTriggerInvocations(w http.ResponseWriter, r *http.Reque
 		raw, _ := json.Marshal(triggerInvocationCursor{Branch: branch, Trigger: id, At: last["scheduled_at"].(time.Time), ID: stringVal(last["id"])})
 		next = base64.RawURLEncoding.EncodeToString(raw)
 	}
-	jsonResponse(w, 200, record{"items": items, "next_after": next, "limit": limit, "capture": "occurrence_and_dispatch_metadata_only", "retention": "held_until_operator_policy"})
+	reply := record{"items": items, "next_after": next, "limit": limit, "capture": "occurrence_and_dispatch_metadata_only", "retention": "held_until_operator_policy"}
+	if eventID != "" {
+		reply["original_object_event_id"] = eventID
+	}
+	jsonResponse(w, 200, reply)
 }

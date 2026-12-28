@@ -233,6 +233,110 @@ approved deployed handler and Realtime needs a registered source, query and
 subscription credential. Their business effects, user-level authorization,
 quota, reconnect and revocation need their own correlated evidence.
 
+### Correlate an existing order with Storage, Functions and Realtime
+
+After the original write, keep its binding and the original application fixture.
+Use `NEON_C3_ORDER_MODE=readback` and set `expected_binding_sha256` in that fixture.
+Set `NEON_C3_ORDER_DELIVERY` to a separate private Linux file, readable only by
+its owner, outside the source and artifact directories. Never put its contents
+in a command, trace, receipt or build log. Use this check only on the authorized
+site, with the original HTTPS trust chain and identity. It opens a real Realtime
+subscription, which may wake the Writer and consumes subscription capacity.
+
+The private JSON file supplies these fields from the same application run.
+
+| Fields | Source |
+| --- | --- |
+| `binding_sha256` | Original order receipt, including site, issuer and generations |
+| `storage_generation`, `bucket`, `object_key`, `download_token` | Original active Storage instance and a scoped GET capability for this exact receipt |
+| `trigger_id`, `trigger_version`, `function_slug`, `event_id` | Original enabled object trigger, its string version token, handler and admitted object event |
+| `source_id`, `query_id`, `query_name`, `subscription_token` | Original ready source and registered single-parameter query on the same Writer, plus a separate scoped subscription credential |
+
+#### Prepare an application for its first delivery
+
+Use the application-owned [order receipt migration](../examples/functions/order-receipts/schema.sql)
+once, after creating the orders table above and before enabling services or writing
+any order. Use the approved application schema as `orders_schema` and the actual
+service provisioning role as `provisioner`. The SQL files use psql identifier
+and literal quoting. They are application migrations, never control-plane startup
+actions. Keep deployment inputs out of the bundle. Do not retrofit missing rows or
+change an existing order to make historical evidence pass.
+
+1. Use a dedicated schema and the ordinary Data API grants. Bundle the
+   [handler](../examples/functions/order-receipts/index.mjs) using
+   `tools/rebundle-function-example.mjs` with the reviewed archive built from
+   the locked `examples/functions/postgres` package. Provision a dedicated
+   Function for that same database and schema. Verify the login search path
+   selects this schema. Require an explicit private HTTP policy with public
+   access off. An absent policy readback cannot prove this prerequisite.
+2. Register a disabled object-created trigger for `/uploaded`. Bind the
+   returned `function_id`, `function_role`, Data API request role `data_role`,
+   `trigger_id`, private `bucket` and directory `prefix` in
+   [the application policies](../examples/functions/order-receipts/policies.sql).
+   Use the same schema and provisioner. Check role separation and the absence
+   of wider policies before enabling either writer. A prefix is empty or ends
+   in a slash. Only the authorized application producer may upload here.
+3. Register the receipt table on the original Writer with Realtime. Use a
+   single text parameter in a schema-qualified query of this form, substituting
+   the actual application schema for the quoted identifier.
+
+   ```sql
+   SELECT order_id AS id, payload_sha256, event_id, invocation_id
+   FROM :"orders_schema".order_receipts WHERE order_id = $1
+   ```
+
+   Bind the returned `query_id` and `query_role` with the identical trigger,
+   schema, bucket and prefix in [the subscription policy](../examples/functions/order-receipts/subscription.sql).
+   Realtime uses a trusted Backend credential with access to its application
+   scope. Keep it server-side. Authorize the user's order through Data API
+   before subscribing. Never expose this credential as an end-user token.
+4. Enable the trigger before the original upload. Encode the actual order
+   as UTF-8 `JSON.stringify({ id, payload_sha256 })` in that field order and
+   without a newline. The key consists of the directory prefix followed by
+   `<id>/<payload_sha256>.json`. Preserve the event ID and enabled trigger
+   version. A missing upload, uncertain outcome or expired capability requires
+   reconciliation of that original operation. Never replace the object or
+   submit the order or trigger again to obtain missing evidence.
+
+#### Trace the first invocation from the upload
+
+For a new upload, the authorized application producer uses the authenticated
+single-object PUT on the original project, branch and bucket with
+`If-None-Match: *`. In the Console use **上传对象**. Retain the object's
+key, size and SHA-256 with the optional `object_event_id` from the successful
+response. Only the native single-object response exposes this field. A matching
+event is returned after the object and its outbox record commit together. An
+unmatched key retains the previous response shape. An absent field, failed
+response or directory refresh does not authorize another upload.
+
+Open the matching object trigger in Functions. Paste the event ID in **对象事件号**
+and choose **查询原调用**. The authenticated API uses the same operation.
+
+```http
+GET /api/v1/projects/{project}/branches/{branch}/functions-triggers/{trigger}/invocations?original_object_event_id={object_event_id}
+```
+
+The response echoes `original_object_event_id` with zero or one original
+invocation and a null cursor. This filter cannot be combined with a cursor.
+An empty result can mean that export has yet to complete. Recheck only that
+original ID. An event can target several triggers. A later upload to the
+same key or a manual retry has a distinct identity. Keep the selected trigger
+and its enabled version with the original upload receipt. Acknowledgement of
+the outbox entry does not establish execution or a business result.
+
+The Function verifies the admitted size and checksum, then inserts one receipt
+bound by a foreign key to the submitted order and checksum. Only a byte-for-byte
+match of all nine stored fields can acknowledge an existing receipt. An
+ambiguous commit requires reconciliation. No automated error path resubmits.
+The readback compares the downloaded bytes and original successful dispatch
+with the single row visible to the original user's JWT. The initial SSE
+snapshot must also match the order, checksum, event and logical invocation.
+
+`object_dispatch_effect_and_snapshot_matched` records these observations.
+The deployment identity sampled around the read does not identify the binary
+that ran historically. Retain deployment receipts separately. Reconnect,
+revocation, cross-tenant denials and full C3 acceptance remain independent.
+
 Console Explorer uses POST `.../data-api/request`, a session/CSRF-protected
 Editor action. Its body contains method, table, application_token and optional
 JSON body; the server forwards only the application JWT to the actual relay,

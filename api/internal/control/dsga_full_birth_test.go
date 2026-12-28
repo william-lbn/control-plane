@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	dsgapi "github.com/neondatabase/autoscaling/pkg/api/dsga"
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
@@ -139,7 +142,7 @@ func TestQualifiedBirthHTTPPreservesPublishedFixedTrials(t *testing.T) {
 			if result := f.request("creation_admin", key, body); result.Code != http.StatusAccepted {
 				t.Fatalf("fixed trial returned %d: %s", result.Code, result.Body)
 			}
-			op, _, _ := f.reservation(key)
+			op, draft, _ := f.reservation(key)
 			var persisted createBounds
 			if err := f.s.db.QueryRow(f.ctx, `SELECT e.min_cpu_milli,e.max_cpu_milli,e.min_memory_mib,e.max_memory_mib,o.payload FROM operations o JOIN endpoints e ON e.id=o.payload->>'endpoint_id' AND e.project_id=o.project_id WHERE o.id=$1`, op).
 				Scan(&persisted.MinCPU, &persisted.MaxCPU, &persisted.MinMem, &persisted.MaxMem, &raw); err != nil || persisted != bounds {
@@ -153,6 +156,56 @@ func TestQualifiedBirthHTTPPreservesPublishedFixedTrials(t *testing.T) {
 				!reflect.DeepEqual(accepted.Creation.VM.supply(), original) || accepted.Creation.Budget != trial.Creation.Budget {
 				t.Fatal("persistent operation changed the approved cache/VM budget", err)
 			}
+			// Exercise the actual acceptance query against this same migrated
+			// database. Neither the happy path nor the negatives create a project.
+			t.Run("pilot_receipt", func(t *testing.T) {
+				p := computePilot{Version: "neon-compute-pilot/v1", Actor: "creation_admin",
+					Organization: "org_creation", Key: key, Project: accepted.ProjectID,
+					Namespace: selected.Creation.Namespace, Region: body.RegionID, Name: body.Name,
+					PG: pg, Flavor: body.FlavorID, Bounds: bounds, Nodes: selected.Creation.VM.Placement.AllowedNodeNames}
+				hash := f.s.createRequestHash(p.projectScope(), body)
+				tx, err := f.s.db.BeginTx(f.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(f.ctx)
+				if prior, err := p.previousAcceptance(f.ctx, tx, hash, selected); err != nil || !prior {
+					t.Fatal("original accepted operation was not recognized", err)
+				}
+				if _, err := p.previousAcceptance(f.ctx, tx, hash+"-other", selected); err == nil {
+					t.Fatal("conflicting request treated as absent")
+				}
+				if err := tx.Commit(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+				found, err := p.readAcceptance(f.ctx, f.s.db, op, hash)
+				if err != nil || !bytes.Equal(found, raw) {
+					t.Fatal("versioned operation is not linked to its original reservation", err)
+				}
+				if _, ok := p.matchesPilotRecord([]byte(draft), selected, false); !ok {
+					t.Fatal("original database draft was refused")
+				}
+				if _, ok := p.matchesPilotRecord(found, selected, true); !ok {
+					t.Fatal("original JSONB operation was refused")
+				}
+				for _, change := range []func(*computePilot){
+					func(x *computePilot) { x.Actor += "-other" },
+					func(x *computePilot) { x.Project += "-other" },
+					func(x *computePilot) { x.Organization += "-other" },
+					func(x *computePilot) { x.Key += "-other" },
+				} {
+					other := p
+					change(&other)
+					if _, err := other.readAcceptance(f.ctx, f.s.db, op, hash); !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal("wrong receipt identity did not fail closed", err)
+					}
+				}
+				for _, args := range [][2]string{{op + "-other", hash}, {op, hash + "-other"}} {
+					if _, err := p.readAcceptance(f.ctx, f.s.db, args[0], args[1]); !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal("operation or keyed request hash mismatch", err)
+					}
+				}
+			})
 			input := accepted.createPayload
 			input.MinMem++
 			if err := accepted.Creation.validateSupply(input); !errors.Is(err, errDSGAProjectBounds) {

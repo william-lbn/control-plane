@@ -59,68 +59,91 @@ func storageEventInvocationID(project, branch, event, trigger string) string {
 // Called only while holding storageDirectoryLock in the SAME transaction as
 // logical object publication. An operator pause retains already enabled targets
 // in the outbox; it pauses dispatch, never silently discards published events.
-func (s *server) publishStorageFunctionEvent(ctx context.Context, tx pgx.Tx, p objectStoragePayload, bucket, key, digest string, size int64) error {
+// A nonempty ID is provisional until the native transaction commits. All
+// matching targets share this event, each with a separate logical invocation.
+func (s *server) stageStorageFunctionEvent(ctx context.Context, tx pgx.Tx, p objectStoragePayload, bucket, key, digest string, size int64) (string, error) {
 	if s.functions == nil || s.db == nil {
-		return nil
+		return "", nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT t.id,t.function_id,t.actor_id,t.generation,t.name,f.slug,t.function_path FROM function_triggers t JOIN function_definitions f ON f.id=t.function_id WHERE t.project_id=$1 AND t.branch_id=$2 AND t.type='storage_object_created' AND t.state='ready' AND t.enabled AND t.bucket_name=$3 AND left($4,char_length(t.key_prefix))=t.key_prefix AND f.state NOT IN ('deleting','deleted') ORDER BY t.id LIMIT 17`, p.ProjectID, p.BranchID, bucket, key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	targets := []storageEventTarget{}
 	for rows.Next() {
 		var t storageEventTarget
 		if err = rows.Scan(&t.Trigger, &t.Function, &t.Actor, &t.Generation, &t.Name, &t.Slug, &t.Path); err != nil {
 			rows.Close()
-			return err
+			return "", err
 		}
 		targets = append(targets, t)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(targets) == 0 {
-		return nil
+		return "", nil
 	}
 	if len(targets) > 16 {
-		return errors.New("storage trigger target budget exceeded")
+		return "", errors.New("storage trigger target budget exceeded")
 	}
 	if len(s.functions.key) != 32 || s.functions.input.KeyVersion == "" {
-		return errors.New("storage event signing key unavailable")
+		return "", errors.New("storage event signing key unavailable")
 	}
 	var timeline string
 	if err = s.db.QueryRow(ctx, `SELECT timeline_id FROM branches WHERE id=$1 AND project_id=$2 AND state='ready' AND deleted_at IS NULL`, p.BranchID, p.ProjectID).Scan(&timeline); err != nil {
-		return err
+		return "", err
 	}
 	var marker string
 	if err = tx.QueryRow(ctx, `SELECT COALESCE(obj_description(oid,'pg_namespace'),'') FROM pg_namespace WHERE nspname='neon_storage'`).Scan(&marker); err != nil || marker != "neon-control:object-storage:"+p.ProjectID {
-		return errors.New("storage event schema ownership mismatch")
+		return "", errors.New("storage event schema ownership mismatch")
 	}
 	if _, err = tx.Exec(ctx, objectEventsSchema, pgx.QueryExecModeSimpleProtocol); err != nil {
-		return err
+		return "", err
 	}
 	var pending int
 	if err = tx.QueryRow(ctx, `SELECT count(*) FROM neon_storage.object_events WHERE branch_id=$1 AND timeline_id=$2 AND state='pending'`, p.BranchID, timeline).Scan(&pending); err != nil {
-		return err
+		return "", err
 	}
 	if pending >= 512 {
-		return errors.New("storage event outbox full")
+		return "", errors.New("storage event outbox full")
 	}
 	event := storageEventEnvelope{ID: "soe_" + randomToken(16), Project: p.ProjectID, Branch: p.BranchID, Timeline: timeline, KeyVersion: s.functions.input.KeyVersion, Created: time.Now().UTC(), Data: storageCreatedData{Bucket: bucket, Key: key, SHA256: digest, Size: size}, Targets: targets}
 	raw, err := json.Marshal(event)
 	if err != nil || len(raw) > 60<<10 {
-		return errors.New("storage event envelope limit")
+		return "", errors.New("storage event envelope limit")
 	}
 	// The native lock is already held before this marker commits. An exporter
 	// cannot observe an empty pre-publication catalog then clear this generation.
 	_, err = s.db.Exec(ctx, `INSERT INTO storage_event_branches(branch_id,project_id,endpoint_id,database_name,timeline_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(branch_id) DO UPDATE SET endpoint_id=$3,database_name=$4,timeline_id=$5,generation=storage_event_branches.generation+1,dirty=true,error_code=NULL,updated_at=clock_timestamp()`, p.BranchID, p.ProjectID, p.EndpointID, p.Spec.Database, timeline)
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO neon_storage.object_events(id,project_id,branch_id,timeline_id,envelope,mac,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, event.ID, event.Project, event.Branch, event.Timeline, raw, storageEventMAC(s.functions.key, event), event.Created)
+	if err != nil {
+		return "", err
+	}
+	return event.ID, nil
+}
+
+func (s *server) publishStorageFunctionEvent(ctx context.Context, tx pgx.Tx, p objectStoragePayload, bucket, key, digest string, size int64) error {
+	_, err := s.stageStorageFunctionEvent(ctx, tx, p, bucket, key, digest, size)
 	return err
+}
+
+// The authenticated, single-object REST write owns this transaction.
+// No occurrence reference may escape on rollback or ambiguous commit.
+func (s *server) commitStorageObject(ctx context.Context, tx pgx.Tx, p objectStoragePayload, bucket, key, digest string, size int64) (string, error) {
+	eventID, err := s.stageStorageFunctionEvent(ctx, tx, p, bucket, key, digest, size)
+	if err != nil {
+		return "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return eventID, nil
 }
 
 type storagePublicationKey struct{}

@@ -2,8 +2,10 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,13 +223,26 @@ func testRecoverySnapshot(t *testing.T, ctx context.Context, a, b *pgxpool.Conn,
 			t.Fatalf("metadata write %s: %v", tag, err)
 		}
 	}
+	// Use the same typed creation envelope consumed by the running control
+	// plane. A partial JSON projection cannot prove the runtime generation.
+	input, plan := supplyFixture(t, 17)
+	input.ProjectID, input.BranchID, input.EndpointID = g.Project, g.Branch, g.Endpoint
+	if err := plan.validate(input); err != nil {
+		t.Fatal(err)
+	}
+	g.Namespace, g.Incarnation, g.Compute = plan.Namespace, plan.Incarnation, plan.ComputeInstanceID
+	one("UPDATE projects SET tenant_id=$1 WHERE id=$2", input.TenantID, g.Project)
+	one("UPDATE branches SET timeline_id=$1 WHERE id=$2", input.TimelineID, g.Branch)
+	payload, err := json.Marshal(struct {
+		createPayload
+		Plan dsgaCreationPlan `json:"dsga_creation"`
+	}{input, plan})
+	if err != nil {
+		t.Fatal(err)
+	}
 	one(`INSERT INTO operations(id,project_id,resource_type,resource_id,action,state,actor_id,request_id,payload,lease_owner,lease_expires_at)
- SELECT $1,br.project_id,'project',br.project_id,'create_project_dsga_v1','running',$2,$3,
- jsonb_build_object('project_id',br.project_id,'branch_id',br.id,'endpoint_id',$4::text,'timeline_id',br.timeline_id,
-   'dsga_creation',jsonb_build_object('protocol_version',1,'postgres_version',p.postgres_version)),
- $5,clock_timestamp()+interval '5 minutes'
- FROM branches br JOIN projects p ON br.project_id=p.id WHERE br.id=$6 AND br.project_id=$7`,
-		g.Operation, newID("actor_"), newID("req_"), g.Endpoint, newID("worker_"), g.Branch, g.Project)
+ VALUES($1,$2,'project',$2,'create_project_dsga_v1','running',$3,$4,$5::jsonb,$6,clock_timestamp()+interval '5 minutes')`,
+		g.Operation, g.Project, newID("actor_"), newID("req_"), payload, newID("worker_"))
 	one(`INSERT INTO dsga_creation_bindings(operation_id,namespace,vm_name,incarnation,compute_instance_id,intent_digest,vm_uid,config_uid)
  SELECT id,$2,$3,$4,$5,pg_catalog.sha256(pg_catalog.convert_to(payload::text,'UTF8')),$6,$7 FROM operations WHERE id=$1`,
 		g.Operation, g.Namespace, kubeName(g.Endpoint), g.Incarnation, g.Compute, g.VM, g.Config)
@@ -290,6 +305,9 @@ func testRecoverySnapshot(t *testing.T, ctx context.Context, a, b *pgxpool.Conn,
 		})
 	}
 
+	t.Run("recovery_dispatch_fence", func(t *testing.T) { testRecoveryReservation(t, ctx, a, b, g) })
+	expect(a, recoveryConflicts{})
+
 	// A previously clean repeatable-read snapshot stays clean after admission.
 	// Only a fresh check can see the new operation. Neither authorizes a write.
 	tx, err := a.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -327,4 +345,188 @@ func testRecoverySnapshot(t *testing.T, ctx context.Context, a, b *pgxpool.Conn,
 	one(`UPDATE operations SET state='failed',finished_at=now(),lease_owner=NULL,lease_expires_at=NULL WHERE id=$1`, suspension)
 	want.ActiveOperation = false
 	expect(a, want)
+}
+
+// No transport or Owner is faked here. These two sessions exercise the
+// production partial unique index, worker query and metadata transitions.
+func testRecoveryReservation(t *testing.T, ctx context.Context, a, b *pgxpool.Conn, g recoveryGeneration) {
+	t.Helper()
+	begin := func(c *pgxpool.Conn) pgx.Tx {
+		tx, err := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	actor := newID("user_")
+	auth := dsgaCreationAuth{Actor: actor, SessionHash: digest(newID("session_")), CSRFHash: digest(newID("csrf_"))}
+	seed := func(query string, args ...any) {
+		t.Helper()
+		if tag, err := a.Exec(ctx, query, args...); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("recovery actor: %v", err)
+		}
+	}
+	seed("INSERT INTO users(id,username,password_hash,role) VALUES($1,$1,'unused','viewer')", actor)
+	seed("INSERT INTO organization_members(org_id,user_id,role) SELECT org_id,$2,'admin' FROM projects WHERE id=$1", g.Project, actor)
+	seed("INSERT INTO sessions(token_hash,user_id,csrf_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", auth.SessionHash, actor, auth.CSRFHash)
+	start, _, confirmed := recoveryReceiptFixture(g)
+	start.Operation, start.Actor, start.Request = newID("op_"), actor, newID("req_")
+	tx := begin(a)
+	defer tx.Rollback(ctx)
+	if err := reserveRecoveryTx(ctx, tx, start); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("missing request authority")
+	}
+	ctx = context.WithValue(ctx, dsgaCreationAuthKey{}, auth)
+	if err := reserveRecoveryTx(ctx, tx, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx = begin(a)
+	defer tx.Rollback(ctx)
+	if err := reserveRecoveryTx(ctx, tx, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Establish independent blockers between the two transactions. Roll
+	// each fixture change back, retaining the single committed reservation.
+	for _, tc := range []struct {
+		name, edit, key string
+	}{
+		{"revoked_session", "UPDATE sessions SET revoked_at=now() WHERE token_hash=$1", auth.SessionHash},
+		{"unfinished_generation", "UPDATE operation_steps SET state='running' WHERE operation_id=$1 AND name='sql_probe_via_proxy'", g.Operation},
+		{"new_operation", `INSERT INTO operations(id,project_id,resource_type,resource_id,action,state,actor_id,request_id)
+ SELECT id||'_edit',project_id,'project',project_id,'update_project','queued',actor_id,request_id||'_edit' FROM operations WHERE id=$1`, start.Operation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := begin(b)
+			defer probe.Rollback(ctx)
+			if tag, err := probe.Exec(ctx, tc.edit, tc.key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("change admission: %v", err)
+			}
+			if err := consumeRecoveryDispatchTx(ctx, probe, start); !errors.Is(err, errRecoveryReserved) {
+				t.Fatal("dispatched despite intervening change")
+			}
+			var untouched bool
+			if err := probe.QueryRow(ctx, "SELECT state='queued' AND attempts=0 FROM operation_steps WHERE operation_id=$1 AND ordinal=1", start.Operation).Scan(&untouched); err != nil || !untouched {
+				t.Fatalf("changed or unreadable intent: %v", err)
+			}
+		})
+	}
+	// A second process using fresh request IDs cannot take this endpoint.
+	other := begin(b)
+	defer other.Rollback(ctx)
+	if err := recordRecoveryResultTx(ctx, other, start, confirmed); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("settled before the only dispatch")
+	}
+	changed := start
+	changed.Operation, changed.Request = newID("op_"), newID("req_")
+	if err := reserveRecoveryTx(ctx, other, changed); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("duplicate reservation")
+	}
+	var pending bool
+	if err := other.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE resource_type='endpoint'
+ AND resource_id=$1 AND state IN ('running','queued','retry_wait'))`, g.Endpoint).Scan(&pending); err != nil || !pending {
+		t.Fatal("suspension did not see the active operation")
+	}
+	var ordinary bool
+	// No unrelated task may mask a selected reservation behind LIMIT 1.
+	if err := other.QueryRow(ctx, "SELECT EXISTS("+nextWorkerOperationSQL+")").Scan(&ordinary); err != nil || ordinary {
+		t.Fatalf("must not reach ordinary worker: %v", err)
+	}
+	changed = start
+	changed.Archive = strings.Repeat("d", 64)
+	if err := consumeRecoveryDispatchTx(ctx, other, changed); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("changed archive")
+	}
+	if err := consumeRecoveryDispatchTx(ctx, other, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Crash after committing intent, before the caller knows the outcome.
+	// A separate session must only be able to observe the original attempt.
+	inspect := begin(a)
+	defer inspect.Rollback(ctx)
+	if err := consumeRecoveryDispatchTx(ctx, inspect, start); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("ambiguous delivery replay")
+	}
+	var state string
+	var attempts int
+	if err := inspect.QueryRow(ctx, `SELECT state,attempts FROM operation_steps WHERE operation_id=$1 AND ordinal=1`, start.Operation).Scan(&state, &attempts); err != nil || state != "running" || attempts != 1 {
+		t.Fatal("lost dispatch record")
+	}
+	if err := inspect.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Real control_ci transactions only. These exercise operation storage,
+	// never a simulated recovery service, journal or cluster.
+	for _, tc := range []struct{ name, edit, key string }{
+		{"access_revoked_after_dispatch", "UPDATE sessions SET revoked_at=now() WHERE token_hash=$1", auth.SessionHash},
+		{"operation_attempt_changed", "UPDATE operations SET attempts=0 WHERE id=$1", start.Operation},
+		{"attempt_changed_after_dispatch", "UPDATE operation_steps SET attempts=2 WHERE operation_id=$1 AND ordinal=1", start.Operation},
+		{"missing_verify_step", "DELETE FROM operation_steps WHERE operation_id=$1 AND ordinal=2", start.Operation},
+		{"extra_step", "INSERT INTO operation_steps(operation_id,ordinal,name,state) VALUES($1,3,'extra','queued')", start.Operation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := begin(a)
+			defer probe.Rollback(ctx)
+			if tag, err := probe.Exec(ctx, tc.edit, tc.key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("prepare changed result: %v", err)
+			}
+			if err := recordRecoveryResultTx(ctx, probe, start, confirmed); !errors.Is(err, errRecoveryReserved) {
+				t.Fatal("lost original settlement boundary")
+			}
+			if err := probe.QueryRow(ctx, "SELECT state FROM operations WHERE id=$1", start.Operation).Scan(&state); err != nil || state != "running" {
+				t.Fatal("unconfirmed result released the active slot")
+			}
+		})
+	}
+	staged := begin(b)
+	defer staged.Rollback(ctx)
+	if err := recordRecoveryResultTx(ctx, staged, start, confirmed); err != nil {
+		t.Fatal(err)
+	}
+	// An uncommitted result is unreadable from another connection.
+	if err := checkRecordedRecovery(ctx, a, start, confirmed); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("uncommitted result accepted")
+	}
+	if err := staged.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finish := begin(a)
+	defer finish.Rollback(ctx)
+	if err := recordRecoveryResultTx(ctx, finish, start, confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if err := finish.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A lost commit response must be recoverable by reading the exact
+	// original receipt, without another write or dispatch.
+	if err := checkRecordedRecovery(ctx, b, start, confirmed); err != nil {
+		t.Fatal(err)
+	}
+	wrong := confirmed
+	wrong.Sequence++
+	if err := checkRecordedRecovery(ctx, b, start, wrong); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("different receipt matched")
+	}
+	final := begin(b)
+	defer final.Rollback(ctx)
+	if err := recordRecoveryResultTx(ctx, final, start, confirmed); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("committed result rewritten")
+	}
+	changed = start
+	changed.Operation, changed.Request = newID("op_"), newID("req_")
+	if err := reserveRecoveryTx(ctx, final, changed); !errors.Is(err, errRecoveryReserved) {
+		t.Fatal("replayed terminal selector")
+	}
+	if err := final.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 }

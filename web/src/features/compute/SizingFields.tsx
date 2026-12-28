@@ -10,6 +10,7 @@ import {
   sizingModes,
   sizingSummary,
   sizingTransition,
+  smallerStart,
 } from './sizing';
 import type { BirthChoices, Bounds, ModeDrafts } from './sizing';
 
@@ -44,11 +45,20 @@ export function SizingFields({
   const policy = { limits, memoryStep, memoryTargets, cpuLocked, birth };
   const [drafts, setDrafts] = useState<ModeDrafts>({});
   const [review, setReview] = useState(false);
+  const [previous, setPrevious] = useState<Bounds>();
+  const smaller = smallerStart(value, fixed, policy);
+  const undo = rememberedSizing(previous, fixed, policy);
   const initial = defaults && rememberedSizing(defaults, isFixedSize(defaults), policy);
   const change = sizingTransition(value, fixed, drafts, policy);
   function edit(next: Bounds) {
+    setPrevious(undefined);
     setReview(false);
     onChange(next);
+  }
+  function reduceStart() {
+    if (!smaller || disabled || review) return;
+    setPrevious({ ...value });
+    onChange(smaller);
   }
   function restoreDefault() {
     if (!initial || disabled) return;
@@ -206,6 +216,17 @@ export function SizingFields({
         </p>
         <div id={helpId}>
           <p>可选边界为 {resourceRange(limits)}。</p>
+          {!review && smaller && (
+            <button className="button" type="button" onClick={reduceStart} disabled={disabled}>
+              {fixed ? '使用较小固定规格' : '降低起步配置'} · {resourceRange(smaller)}
+            </button>
+          )}
+          {!fixed && (smaller || undo) && <p>仅调低起步值，资源上限和预留额度保持不变。</p>}
+          {!review && undo && (
+            <button className="button" type="button" onClick={() => edit(undo)} disabled={disabled}>
+              撤销调整 · {resourceRange(undo)}
+            </button>
+          )}
           {initial && (
             <button className="button" type="button" onClick={restoreDefault} disabled={disabled}>
               恢复默认值 · {resourceRange(initial)}

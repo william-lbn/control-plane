@@ -24,6 +24,7 @@ test('Object upload events use native SQL deduplication and retain explicit redr
     triggers = base + '/functions-triggers';
   type Invocation = {
     id: string;
+    trigger_id: string;
     state: string;
     attempts: number;
     application_status: number | null;
@@ -43,6 +44,10 @@ test('Object upload events use native SQL deduplication and retain explicit redr
     bucket = resume?.bucket || 'ci-object-events-' + Date.now(),
     originalStorage = resume?.original_storage || null;
   const uploaded: string[] = [...(resume?.uploaded || [])];
+  const objectEvents: Record<string, string> = { ...resume?.object_events };
+  let uploadIntent: string | null = resume?.upload_intent ?? null;
+  if (uploadIntent || info.retry || info.repeatEachIndex)
+    throw Error('Reconcile the original upload before continuing. No automatic replay.');
   let failedReceipt: Invocation | null = resume?.failed_receipt || null;
   async function save(check?: string) {
     if (check) checks.push(check);
@@ -60,6 +65,8 @@ test('Object upload events use native SQL deduplication and retain explicit redr
         public_url: publicURL,
         bucket,
         uploaded,
+        object_events: objectEvents,
+        upload_intent: uploadIntent,
         original_storage: originalStorage,
         failed_receipt: failedReceipt,
         credentials_in_evidence: false,
@@ -114,6 +121,50 @@ test('Object upload events use native SQL deduplication and retain explicit redr
     return (await get(`${triggers}/${triggerID}/invocations?limit=100`)).items;
   }
   async function waitObject(key: string, state: string) {
+    // A legacy receipt without the event ID retains its original coverage.
+    // Do not infer this new check from the key, or repeat its upload.
+    const eventID = objectEvents[key];
+    if (eventID !== undefined) {
+      expect(eventID).toMatch(/^soe_[0-9a-f]{32}$/);
+      const observed: { row?: Invocation } = {};
+      await expect
+        .poll(
+          async () => {
+            const page = await get(
+              triggers +
+                '/' +
+                triggerID +
+                '/invocations?original_object_event_id=' +
+                encodeURIComponent(eventID),
+            );
+            expect(page.original_object_event_id).toBe(eventID);
+            expect(page.next_after).toBeNull();
+            expect(Array.isArray(page.items)).toBe(true);
+            expect(page.items.length).toBeLessThanOrEqual(1);
+            const row: Invocation | undefined = page.items[0];
+            if (!row) return 'not_exported';
+            expect(row.trigger_id).toBe(triggerID);
+            expect(row.parent_invocation_id).toBeNull();
+            expect(row.object_event_id).toBe(eventID);
+            expect(row.logical_invocation_id).toBe(row.id);
+            expect(row.object.object_key).toBe(key);
+            observed.row = row;
+            return row.state;
+          },
+          { timeout: 240000, intervals: [2000, 4000] },
+        )
+        .toBe(state);
+      const matched = observed.row;
+      if (!matched) throw Error('Expected original invocation');
+      if (!resume?.uploaded?.includes(key)) {
+        await page.getByRole('button', { name: '查询原调用', exact: true }).click();
+        await expect(page.getByTestId('original-event-result')).toContainText('已找到原调用');
+        await expect(page.getByRole('region', { name: '对象调用记录', exact: true })).toContainText(
+          matched.id,
+        );
+      }
+      return matched;
+    }
     await expect
       .poll(
         async () => {
@@ -142,10 +193,28 @@ test('Object upload events use native SQL deduplication and retain explicit redr
       mimeType: 'text/plain',
       buffer: Buffer.from('native object event bytes 中文\n'),
     });
+    uploadIntent = key;
+    await save();
     const r = await action(base + `/storage/buckets/${bucket}/objects`, '上传对象', 'PUT');
     expect(r.status()).toBe(200);
+    const receipt = await r.json();
+    expect(receipt.key).toBe(key);
+    if (key.startsWith('uploads/')) {
+      expect(receipt.object_event_id).toMatch(/^soe_[a-f0-9]{32}$/);
+      objectEvents[key] = receipt.object_event_id;
+    } else {
+      expect(receipt.object_event_id).toBeUndefined();
+    }
     uploaded.push(key);
+    uploadIntent = null;
     await save();
+    if (objectEvents[key]) {
+      await expect(page.getByTestId('storage-object-event-id')).toHaveText(objectEvents[key]);
+      await selectTrigger();
+      await page.getByLabel('对象事件号', { exact: true }).fill(objectEvents[key]);
+      await page.getByRole('button', { name: '查询原调用', exact: true }).click();
+      await expect(page.getByTestId('original-event-result')).toContainText(objectEvents[key]);
+    }
   }
   async function proof(id: string, attempts: number) {
     const r = await context.request.get(publicURL + '/receipts?trigger=' + triggerID, {

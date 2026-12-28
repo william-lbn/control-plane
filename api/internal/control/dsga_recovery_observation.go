@@ -129,9 +129,14 @@ func (g recoveryGeneration) conflictArgs() []any {
 
 // Both the number of rows and the number of matching ordinals must agree.
 // operation_steps has a primary key on (operation_id, ordinal).
-const recoveryConflictsSQL = `SELECT
+// Observation and admission always count every active operation. Dispatch
+// and settlement exclude only their own already locked reservation.
+const recoveryConflictsSQL = recoveryCheckPrefix + recoveryCheckBody
+const recoveryDispatchSQL = recoveryCheckPrefix + "a.id <> $13::text AND " + recoveryCheckBody
+const recoveryCheckPrefix = `SELECT
  EXISTS(SELECT 1 FROM operations a
-   WHERE a.project_id=e.project_id AND a.state IN ('queued','running','retry_wait')
+   WHERE a.project_id=e.project_id AND `
+const recoveryCheckBody = `a.state IN ('queued','running','retry_wait')
    AND (a.resource_id IN (e.project_id,e.branch_id,e.id)
         OR a.payload->>'endpoint_id'=e.id OR a.payload->>'vm_uid'=b.vm_uid
         OR (a.resource_type='function' AND EXISTS(SELECT 1 FROM function_definitions f

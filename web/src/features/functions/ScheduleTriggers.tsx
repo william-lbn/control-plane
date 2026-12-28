@@ -17,6 +17,7 @@ type Trigger = {
 };
 type Invocation = {
   id: string;
+  trigger_id: string;
   state: string;
   scheduled_at: string;
   attempts: number;
@@ -27,6 +28,7 @@ type Invocation = {
   version_token: string;
   logical_invocation_id?: string;
   object?: { bucket_name: string; object_key: string };
+  object_event_id?: string | null;
   parent_invocation_id?: string | null;
   redrive_succeeded?: boolean;
   redrive_active?: boolean;
@@ -36,6 +38,7 @@ type Page<T> = {
   items: T[];
   next_after: string | null;
   scheduling_enabled?: boolean;
+  original_object_event_id?: string;
   object_events_enabled?: boolean;
 };
 type Mutation = {
@@ -75,6 +78,8 @@ export function ScheduleTriggers({
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [pending, setPending] = useState<Mutation | null>(null);
+  const [eventInput, setEventInput] = useState('');
+  const [matchedEvent, setMatchedEvent] = useState('');
   const epoch = useRef(0);
   const load = async (after?: string) => {
     const generation = epoch.current;
@@ -87,14 +92,51 @@ export function ScheduleTriggers({
     setEnabled(!!data.scheduling_enabled);
     setObjectEnabled(!!data.object_events_enabled);
   };
-  const history = async (id: string, after?: string) => {
+  const history = async (id: string, after?: string, eventID = '') => {
     const generation = epoch.current;
-    const data = await api<Page<Invocation>>(
-      `${path}/${id}/invocations?limit=20` + (after ? '&after=' + encodeURIComponent(after) : ''),
-    );
+    const query = new URLSearchParams({ limit: '20' });
+    if (eventID) query.set('original_object_event_id', eventID);
+    else if (after) query.set('after', after);
+    const data = await api<Page<Invocation>>(path + '/' + id + '/invocations?' + query);
     if (generation !== epoch.current) return;
+    // An older server might ignore an unrecognised parameter. A broad history
+    // response cannot confirm or rule out one original occurrence.
+    if (
+      eventID &&
+      (data.original_object_event_id !== eventID ||
+        data.next_after !== null ||
+        !Array.isArray(data.items) ||
+        data.items.length > 1 ||
+        data.items.some(
+          (row) =>
+            row.trigger_id !== id ||
+            row.object_event_id !== eventID ||
+            row.parent_invocation_id !== null ||
+            row.type !== 'storage_object_created' ||
+            row.id !== row.logical_invocation_id,
+        ))
+    ) {
+      throw Error('服务未能确认原事件。请核对版本和触发器，保留当前上传回执。');
+    }
+    setMatchedEvent(eventID);
     setEvents((old) => (after ? [...old, ...data.items] : data.items));
     setEventCursor(data.next_after);
+  };
+  const findEvent = async (id: string, eventID: string) => {
+    if (busy || pending) return;
+    const generation = epoch.current;
+    setError('');
+    setMatchedEvent('');
+    setEvents([]);
+    setEventCursor(null);
+    setBusy(true);
+    try {
+      await history(id, undefined, eventID);
+    } catch (e) {
+      if (epoch.current === generation) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (epoch.current === generation) setBusy(false);
+    }
   };
   useEffect(() => {
     const generation = ++epoch.current;
@@ -102,6 +144,9 @@ export function ScheduleTriggers({
     setItems([]);
     setSelected('');
     setEvents([]);
+    setEventInput('');
+    setMatchedEvent('');
+    setEventCursor(null);
     setPending(null);
     setError('');
     setName('');
@@ -173,6 +218,8 @@ export function ScheduleTriggers({
   };
   const current = items.find((t) => t.trigger_id === selected);
   const select = async (t: Trigger) => {
+    setEventInput('');
+    setMatchedEvent('');
     setSelected(t.trigger_id);
     setName(t.name);
     setType(t.type);
@@ -462,17 +509,53 @@ export function ScheduleTriggers({
       {current && (
         <section aria-label={type === 'schedule' ? '定时调用记录' : '对象调用记录'}>
           <h4>{type === 'schedule' ? '定时调用记录' : '对象调用记录与重投递'}</h4>
+          {type === 'storage_object_created' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const eventID = eventInput.trim();
+                if (!/^soe_[a-f0-9]{32}$/.test(eventID)) {
+                  setError('请粘贴上传回执中的完整对象事件号。');
+                  return;
+                }
+                void findEvent(current.trigger_id, eventID);
+              }}
+            >
+              <label>
+                对象事件号
+                <input
+                  type="search"
+                  name="event"
+                  autoComplete="off"
+                  placeholder="粘贴上传回执中的 soe_…"
+                  value={eventInput}
+                  onChange={(e) => setEventInput(e.target.value)}
+                  disabled={busy || !!pending}
+                />
+              </label>
+              <button type="submit" disabled={busy || !!pending || !eventInput.trim()}>
+                查询原调用
+              </button>
+            </form>
+          )}
           <button
             disabled={busy || !!pending}
             onClick={() => {
-              setBusy(true);
-              void history(current.trigger_id)
-                .catch((e) => setError(String(e)))
-                .finally(() => setBusy(false));
+              setEventInput('');
+              void findEvent(current.trigger_id, '');
             }}
           >
             {type === 'schedule' ? '刷新定时调用' : '刷新对象调用'}
           </button>
+          {matchedEvent && (
+            <p className="muted" role="status" data-testid="original-event-result">
+              <code>{matchedEvent}</code>
+              {' · '}
+              {events.length === 1
+                ? '已找到原调用。'
+                : '尚未查到原调用。请核对触发器和事件号，稍后再次查询，无需重新上传。'}
+            </p>
+          )}
           <table>
             <thead>
               <tr>
@@ -488,6 +571,11 @@ export function ScheduleTriggers({
                   <td>
                     <code>{v.id}</code>
                     <small>{v.scheduled_at}</small>
+                    {v.object_event_id && (
+                      <small>
+                        对象事件 <code>{v.object_event_id}</code>
+                      </small>
+                    )}
                   </td>
                   <td>
                     {v.state}

@@ -150,7 +150,7 @@ func (f *storageEventFixture) create(t *testing.T) string {
 	f.trigger = result.Trigger.ID
 	return f.trigger
 }
-func (f *storageEventFixture) publish(t *testing.T, key string, commit bool) {
+func (f *storageEventFixture) publish(t *testing.T, key string, commit bool) string {
 	t.Helper()
 	tx, err := f.native.Begin(f.ctx)
 	if err != nil {
@@ -164,14 +164,17 @@ func (f *storageEventFixture) publish(t *testing.T, key string, commit bool) {
 	if _, err = tx.Exec(f.ctx, `INSERT INTO neon_storage.objects(bucket,key,blob_key,sha256,size,content_type) VALUES('event-bucket',$1,$2,$3,1,'text/plain') ON CONFLICT(bucket,key) DO UPDATE SET blob_key=$2,sha256=$3`, key, f.p.ProjectID+"/blob_event", sha); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.s.publishStorageFunctionEvent(f.ctx, tx, f.p, "event-bucket", key, sha, 1); err != nil {
-		t.Fatal(err)
-	}
-	if commit {
-		if err = tx.Commit(f.ctx); err != nil {
+	if !commit {
+		if err = f.s.publishStorageFunctionEvent(f.ctx, tx, f.p, "event-bucket", key, sha, 1); err != nil {
 			t.Fatal(err)
 		}
+		return ""
 	}
+	eventID, err := f.s.commitStorageObject(f.ctx, tx, f.p, "event-bucket", key, sha, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eventID
 }
 func (f *storageEventFixture) export(t *testing.T) {
 	t.Helper()
@@ -208,8 +211,32 @@ func TestStorageFunctionOutboxAtomicityIsolationAndCopy(t *testing.T) {
 	if f.db.QueryRow(f.ctx, `SELECT count(*) FROM function_trigger_invocations`).Scan(&count) != nil || count != 0 {
 		t.Fatal("rolled-back event dispatched")
 	}
-	f.publish(t, "outside.txt", true)
-	f.publish(t, "uploads/first.txt", true)
+	if f.publish(t, "outside.txt", true) != "" {
+		t.Fatal("unmatched object has a trigger receipt")
+	}
+	eventID := f.publish(t, "uploads/first.txt", true)
+	if !storageEventIDPattern.MatchString(eventID) {
+		t.Fatal("missing committed event ID")
+	}
+	var stored string
+	if err := f.native.QueryRow(f.ctx, "SELECT id FROM neon_storage.object_events WHERE branch_id=$1", f.p.BranchID).Scan(&stored); err != nil || stored != eventID {
+		t.Fatal("receipt differs from native event")
+	}
+	lookup := func(event string, want int) []record {
+		t.Helper()
+		w := f.call(t, "GET", "/"+f.trigger+"/invocations?original_object_event_id="+event, "", "", "", "event_viewer", f.p.BranchID, 200)
+		var page struct {
+			Event string   `json:"original_object_event_id"`
+			Items []record `json:"items"`
+			Next  any      `json:"next_after"`
+		}
+		if json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Event != event || page.Items == nil || len(page.Items) != want || page.Next != nil {
+			t.Fatal("unconfirmed original occurrence")
+		}
+		return page.Items
+	}
+	// A committed object is observable before the exporter creates its first invocation.
+	lookup(eventID, 0)
 	f.export(t)
 	if f.db.QueryRow(f.ctx, `SELECT count(*) FROM function_trigger_invocations`).Scan(&count) != nil || count != 1 {
 		t.Fatal("exact prefix occurrence missing")
@@ -218,6 +245,12 @@ func TestStorageFunctionOutboxAtomicityIsolationAndCopy(t *testing.T) {
 	if f.db.QueryRow(f.ctx, `SELECT id FROM function_trigger_invocations`).Scan(&id) != nil {
 		t.Fatal("missing original occurrence")
 	}
+	row := lookup(eventID, 1)[0]
+	if row["id"] != id || row["object_event_id"] != eventID || row["logical_invocation_id"] != id || row["parent_invocation_id"] != nil {
+		t.Fatal("wrong invocation receipt")
+	}
+	lookup("soe_"+randomToken(16), 0)
+	f.call(t, "GET", "/"+f.trigger+"/invocations?original_object_event_id="+eventID+"&after=x", "", "", "", "event_actor", f.p.BranchID, 422)
 	if _, err := f.native.Exec(f.ctx, `UPDATE neon_storage.object_events SET state='pending',exported_at=NULL WHERE branch_id=$1`, f.p.BranchID); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +295,7 @@ func TestStorageFunctionOutboxAtomicityIsolationAndCopy(t *testing.T) {
 func TestFunctionObjectDeliveryRedriveAndImmutableReceipts(t *testing.T) {
 	f := newStorageEventFixture(t)
 	id := f.create(t)
-	f.publish(t, "uploads/failed.txt", true)
+	eventID := f.publish(t, "uploads/failed.txt", true)
 	f.export(t)
 	var original string
 	if f.db.QueryRow(f.ctx, `SELECT id FROM function_trigger_invocations WHERE trigger_id=$1`, id).Scan(&original) != nil {
@@ -319,5 +352,52 @@ func TestFunctionObjectDeliveryRedriveAndImmutableReceipts(t *testing.T) {
 	var attempts int
 	if f.db.QueryRow(f.ctx, `SELECT count(*) FROM function_trigger_delivery_attempts WHERE invocation_id=$1`, original).Scan(&attempts) != nil || attempts != 3 {
 		t.Fatal("per-attempt journal missing")
+	}
+	// A successful retry is a new attempt, not a replacement for the failed occurrence.
+	w := f.call(t, "GET", "/"+id+"/invocations?original_object_event_id="+eventID, "", "", "", "event_viewer", f.p.BranchID, 200)
+	var page struct {
+		Items []record `json:"items"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 1 {
+		t.Fatal("expected exactly one original after redrive")
+	}
+	row := page.Items[0]
+	if row["id"] != original || row["state"] != "failed" || row["redrive_succeeded"] != true || row["object_event_id"] != eventID {
+		t.Fatal("redrive obscured the original failure")
+	}
+}
+
+func TestOriginalStorageEventFilter(t *testing.T) {
+	event := "soe_" + strings.Repeat("a", 32)
+	param := "original_object_event_id="
+	for _, raw := range []string{param + event, "limit=20&" + param + event} {
+		if got, ok := originalStorageEventFilter(raw); !ok || got != event {
+			t.Fatal("valid event refused")
+		}
+	}
+	for _, raw := range []string{"", "after=old_cursor&limit=2"} {
+		if got, ok := originalStorageEventFilter(raw); !ok || got != "" {
+			t.Fatal("unfiltered paging changed")
+		}
+	}
+	for _, raw := range []string{param, param + event + "0", param + strings.ToUpper(event), param + "%zz", param + event + "&" + param + event, param + event + "&after=", param + event + "&after=next"} {
+		if got, ok := originalStorageEventFilter(raw); ok || got != "" {
+			t.Fatal("invalid event widened to history")
+		}
+	}
+}
+
+func TestStoragePutReceiptScope(t *testing.T) {
+	event := "soe_" + strings.Repeat("b", 32)
+	hash := strings.Repeat("c", 64)
+	for _, id := range []string{"", event} {
+		r := storagePutReceipt("folder/file", hash, 123, id)
+		if r["key"] != "folder/file" || r["sha256"] != hash || r["size"] != int64(123) {
+			t.Fatal("object receipt changed")
+		}
+		got, ok := r["object_event_id"]
+		if id == "" && (ok || len(r) != 3) || id != "" && (!ok || got != id || len(r) != 4) {
+			t.Fatal("event receipt scope")
+		}
 	}
 }

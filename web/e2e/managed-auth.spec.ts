@@ -1,4 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
+import { effectSelect } from './order-effect';
+import { readOrderDelivery } from './read-order-delivery';
 import assert from 'node:assert/strict';
 import {
   branchScope,
@@ -24,6 +26,16 @@ test('C3 retained order on the original authorized branch', async ({
   const fixture: OrderFixture = JSON.parse(await readFile(file!, 'utf8'));
   const scope = branchScope(fixture);
   const requestedMode = process.env.NEON_C3_ORDER_MODE ?? 'observe';
+  const delivery = process.env.NEON_C3_ORDER_DELIVERY;
+  if (delivery !== undefined) {
+    assert(
+      delivery.length > 0 &&
+        requestedMode === 'readback' &&
+        typeof fixture.expected_binding_sha256 === 'string' &&
+        /^[a-f0-9]{64}$/.test(fixture.expected_binding_sha256),
+      'Delivery requires explicit readback with the original binding',
+    );
+  }
   assert(
     ['observe', 'create', 'readback'].includes(requestedMode) && baseURL === fixture.origin,
     'Expected original HTTPS origin and explicit supported mode',
@@ -172,7 +184,15 @@ test('C3 retained order on the original authorized branch', async ({
     );
     const sql = await client();
     const authorization = { Authorization: 'Bearer ' + login.token };
-    const table = '/data/v1/' + scope.branch_id + '/orders';
+    const baseData = '/data/v1/' + scope.branch_id;
+    const table = baseData + '/orders';
+    const receiptPath =
+      baseData +
+      '/order_receipts?' +
+      new URLSearchParams({
+        order_id: 'eq.' + fixture.order_id,
+        select: effectSelect,
+      });
     const filter = new URLSearchParams({
       id: 'eq.' + fixture.order_id,
       select: 'id,owner_id,sku,quantity,payload_sha256',
@@ -198,7 +218,10 @@ test('C3 retained order on the original authorized branch', async ({
       try {
         resp = post
           ? await sql.post(table, { ...opts, data: order })
-          : await sql.get(table + '?' + filter, opts);
+          : await sql.get(
+              step === 'application_receipt' ? receiptPath : table + '?' + filter,
+              opts,
+            );
       } catch {
         throw Error('No application response; reconcile using the original order ID');
       }
@@ -227,6 +250,26 @@ test('C3 retained order on the original authorized branch', async ({
       },
     });
     report.result = 'original_order_read_back';
+    if (delivery) {
+      report.delivery_state = 'unconfirmed';
+      await save();
+      assert(functions.driver_enabled === true && realtime.enabled === true);
+      const evidence = await readOrderDelivery(
+        delivery,
+        { ...fixture, database: data.spec.database },
+        order,
+        binding.binding_sha256,
+        (url) => read(operator, url),
+        async () => {
+          const response = await appRequest('application_receipt');
+          assert(response.status() === 200);
+          return response.json();
+        },
+      );
+      assert(bind(await snapshot()).binding_sha256 === binding.binding_sha256);
+      report.delivery = evidence;
+      report.delivery_state = 'object_dispatch_effect_and_snapshot_matched';
+    }
   } finally {
     report.finished_at = new Date().toISOString();
     try {

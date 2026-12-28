@@ -926,6 +926,22 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 		"sources": map[string]string{"allocation": "NeonVM Kubernetes CRD", "usage": "metrics-server / runner Pod", "postgres": "pg_stat_database / pg_stat_activity"}, "items": items})
 }
 
+// Only attest the connection that actually produced this single result.
+// A configured CA, a successful probe or encryption alone cannot prove
+// that the proxy certificate and hostname were verified for this query.
+type publicSQLResult struct {
+	sqlResult
+	ProxyTLSMode string `json:"proxy_tls_mode,omitempty"`
+}
+
+func (result sqlResult) publicQuery(mode string) publicSQLResult {
+	out := publicSQLResult{sqlResult: result}
+	if mode == "verify-full" && result.transport == "verified_tls" {
+		out.ProxyTLSMode = mode
+	}
+	return out
+}
+
 func (s *server) querySQL(w http.ResponseWriter, r *http.Request) {
 	item, ok := s.requireEndpoint(w, r)
 	if !ok {
@@ -973,7 +989,7 @@ func (s *server) querySQL(w http.ResponseWriter, r *http.Request) {
 	}
 	history.finish(w, "completed", "")
 	s.audit(r.Context(), userFrom(r).ID, "execute_sql", "endpoint", r.PathValue("endpoint"), "succeeded", requestID(r))
-	jsonResponse(w, 200, result)
+	jsonResponse(w, 200, result.publicQuery(os.Getenv("NEON_PG_TLS_MODE")))
 }
 
 func (s *server) sqlFailureResponse(w http.ResponseWriter, r *http.Request, err error) {

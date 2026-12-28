@@ -47,16 +47,13 @@ jobs:
             task_tags="$task_tags"$'\n'"docker.io/$DOCKERHUB_USERNAME/control-functions-vm:$task_tag"
           fi
           { echo 'tags<<TAGS'; printf '%s\n' "$task_tags"; echo TAGS; } >> "$GITHUB_OUTPUT"
-          {
-          node tools/build-args.mjs
-          node --input-type=module - <<'NODE'
-          import fs from 'node:fs';
-          const l = JSON.parse(fs.readFileSync('containers/functions.lock.json'));
-          if (!/^[a-z0-9./-]+@sha256:[a-f0-9]{64}$/.test(l.node_image) || !/^\d{8}T\d{6}Z$/.test(l.debian_snapshot)) throw Error('Unpinned carrier input');
-          console.log(`FUNCTIONS_NODE_BUILDER_IMAGE=${l.node_image}`);
-          console.log(`DEBIAN_SNAPSHOT=${l.debian_snapshot}`);
-          NODE
-          } >> "$GITHUB_OUTPUT"
+          node tools/functions-build-inputs.mjs publication >> "$GITHUB_OUTPUT"
+          sha256sum --check artifacts/functions-vm/input-locks.sha256
+          sha256sum --check artifacts/functions-vm/SHA256SUMS
+          test "$(cat artifacts/functions-vm/source-commit.txt)" = "$GITHUB_SHA"
+          cmp containers/functions.lock.json artifacts/functions-vm/carrier/functions-build-inputs.json
+          cmp artifacts/functions-vm/disk.qcow2 artifacts/functions-vm/carrier/disk.qcow2
+          cmp artifacts/functions-vm/guest-packages.txt artifacts/functions-vm/carrier/guest-packages.txt
       - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
         with: {registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}'}
       - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772
@@ -97,6 +94,7 @@ jobs:
           path: |
             artifacts/functions-vm/image.json
             artifacts/functions-vm/SHA256SUMS
+            artifacts/functions-vm/input-locks.sha256
             artifacts/functions-vm/disk-info.json
             artifacts/functions-vm/source-commit.txt
             artifacts/functions-vm/guest-packages.txt
