@@ -111,7 +111,25 @@ func ObserveDSGARecovery(ctx context.Context, metadataDSN string, raw []byte) (R
 	// Require a committed, initialized runtime. A stale success from a
 	// previous incarnation, or a reused endpoint name, is not sufficient.
 	var c recoveryConflicts
-	err = tx.QueryRow(ctx, `SELECT
+	err = tx.QueryRow(ctx, recoveryConflictsSQL, g.conflictArgs()...).
+		Scan(&c.ActiveOperation, &c.PriorSuspension, &c.SuspensionIntent, &c.Retirement)
+	if err != nil || tx.Commit(ctx) != nil {
+		return zero, errRecoveryObservation
+	}
+	return g.report(c), nil
+}
+
+// Match the Worker's ordered step definitions. A surviving final step alone
+// cannot prove that the original initialization and proxy probes completed.
+func (g recoveryGeneration) conflictArgs() []any {
+	return []any{g.Project, g.Branch, g.Endpoint, g.Operation, kubeName(g.Endpoint),
+		g.VM, g.Config, g.Compute, g.Namespace, g.Incarnation,
+		dsgaProjectCreateSteps(), dsgaEndpointCreateSteps()}
+}
+
+// Both the number of rows and the number of matching ordinals must agree.
+// operation_steps has a primary key on (operation_id, ordinal).
+const recoveryConflictsSQL = `SELECT
  EXISTS(SELECT 1 FROM operations a
    WHERE a.project_id=e.project_id AND a.state IN ('queued','running','retry_wait')
    AND (a.resource_id IN (e.project_id,e.branch_id,e.id)
@@ -127,6 +145,13 @@ func ObserveDSGARecovery(ctx context.Context, metadataDSN string, raw []byte) (R
  JOIN branches br ON br.id=e.branch_id AND br.project_id=p.id
  JOIN operations o ON o.project_id=p.id AND o.id=$4
  JOIN dsga_creation_bindings b ON b.operation_id=o.id
+ CROSS JOIN LATERAL (
+   SELECT CASE
+     WHEN o.action='create_project_dsga_v1' AND e.dsga_runtime_operation_id IS NULL THEN $11::text[]
+     WHEN o.action='create_endpoint_dsga_v1' AND e.dsga_runtime_operation_id IS NULL THEN $12::text[]
+     WHEN o.action='resume_endpoint_dsga_v1' AND e.dsga_runtime_operation_id=o.id THEN $12::text[]
+   END AS steps
+ ) expected
  CROSS JOIN LATERAL (
    SELECT count(*)>0 AS present,bool_or(i.operation_id IS NOT NULL) AS intent,
           bool_or(r.operation_id IS NOT NULL) retired
@@ -144,12 +169,9 @@ func ObserveDSGARecovery(ctx context.Context, metadataDSN string, raw []byte) (R
  AND o.state='succeeded' AND o.finished_at IS NOT NULL AND br.timeline_id=o.payload->>'timeline_id'
  AND b.intent_digest=pg_catalog.sha256(pg_catalog.convert_to(o.payload::text,'UTF8'))
  AND EXISTS(SELECT 1 FROM dsga_creation_supply_facts f WHERE f.operation_id=o.id AND f.kind='runtime_selection')
- AND EXISTS(SELECT 1 FROM operation_steps st WHERE st.operation_id=o.id AND st.name='persist_ready_state' AND st.state='succeeded')
- AND NOT EXISTS(SELECT 1 FROM operation_steps st WHERE st.operation_id=o.id AND st.state<>'succeeded')`,
-		g.Project, g.Branch, g.Endpoint, g.Operation, kubeName(g.Endpoint), g.VM, g.Config, g.Compute, g.Namespace, g.Incarnation).
-		Scan(&c.ActiveOperation, &c.PriorSuspension, &c.SuspensionIntent, &c.Retirement)
-	if err != nil || tx.Commit(ctx) != nil {
-		return zero, errRecoveryObservation
-	}
-	return g.report(c), nil
-}
+ AND cardinality(expected.steps)>0
+ AND (SELECT count(*)=cardinality(expected.steps) AND count(want.pos)=count(*)
+      FROM operation_steps st
+      LEFT JOIN unnest(expected.steps) WITH ORDINALITY want(name,pos)
+        ON st.ordinal=want.pos-1 AND st.name=want.name AND st.state='succeeded'
+      WHERE st.operation_id=o.id)`
