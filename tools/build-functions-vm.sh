@@ -15,11 +15,9 @@ mapfile -t task_inputs <<< "$task_pins"
 [[ ${#task_inputs[@]} == 5 ]] || { echo 'Incomplete Functions inputs'; exit 1; }
 mkdir -p "$PWD/artifacts"
 mkdir "$task_output" || { echo 'Retain existing build evidence'; exit 1; }
-# Capture the guest inputs before the first build, independently of the
-# carrier SBOM. Publication verifies them again against the checkout.
-sha256sum containers/builders.lock.json containers/functions.lock.json \
-  services/functions/package-lock.json services/functions/guest/{image-spec.yaml,inittab} \
-  Dockerfile.functions-rootfs Dockerfile.functions-vm > "$task_output/input-locks.sha256"
+# Bind the pristine source tree before any image build. The publisher checks
+# both the complete file set and its content again against this commit.
+node tools/functions-build-inputs.mjs locks > "$task_output/input-locks.sha256"
 task_go="${task_inputs[0]}"; task_node="${task_inputs[1]}"
 task_builder="${task_inputs[2]}"; task_daemon="${task_inputs[3]}"
 task_root="neon-functions-rootfs:$FUNCTIONS_SOURCE_COMMIT"
@@ -53,6 +51,7 @@ printf '%s\n' "$FUNCTIONS_SOURCE_COMMIT" > "$task_output/source-commit.txt"
 mkdir "$task_output/carrier"
 cp "$task_output/disk.qcow2" "$task_output/guest-packages.txt" "$task_output/carrier/"
 cp containers/functions.lock.json "$task_output/carrier/functions-build-inputs.json"
+node tools/functions-build-inputs.mjs verify-locks
 sha256sum --check "$task_output/input-locks.sha256"
 # The carrier is also part of the NeonVM startup contract. Exercise the exact
 # own-controller loader command in a disposable network namespace before push;

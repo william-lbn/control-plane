@@ -214,6 +214,37 @@ export function sizingModes(limits: Bounds, cpuLocked: boolean, birth?: BirthCho
   };
 }
 
+function peerRuntimes(rows: PostgresRuntime[], active: PostgresRuntime) {
+  return rows.filter(
+    (row) =>
+      row.postgres_version === active.postgres_version &&
+      row.region_id === active.region_id &&
+      row.flavor_id !== active.flavor_id &&
+      usesPublishedBounds(row) &&
+      canCreateRuntime(row),
+  );
+}
+
+// Input hints can span flavors. Admission always uses ONE complete runtime.
+// Never combine one flavor's CPU with another one's memory to form a new offer.
+export function computeInputHints(rows: PostgresRuntime[], active: PostgresRuntime) {
+  const peers = peerRuntimes(rows, active);
+  function hints(fixed: boolean) {
+    const cpu = new Set<number>();
+    const ranges: MemoryBirthRange[] = [];
+    for (const row of peers) {
+      const birth = birthChoices(row);
+      const modes = sizingModes(row.bounds, false, birth);
+      if (!(fixed ? modes.fixed : modes.auto)) continue;
+      cpu.add(fixed ? birth.maxCPUFloor : row.bounds.min_cpu_milli);
+      cpu.add(row.bounds.max_cpu_milli);
+      ranges.push(...memoryChoicesForMode(birth.ranges, fixed, row.bounds));
+    }
+    return { cpu: [...cpu].sort((a, b) => a - b), ranges };
+  }
+  return { fixed: hints(true), auto: hints(false) };
+}
+
 // A matching flavor is only a suggestion. The user must explicitly select it.
 // Never switch PostgreSQL versions, sites or bounds to make a request fit.
 export function matchingComputeChoices(
@@ -221,15 +252,7 @@ export function matchingComputeChoices(
   active: PostgresRuntime,
   value: Bounds,
 ) {
-  return rows.filter(
-    (row) =>
-      row.postgres_version === active.postgres_version &&
-      row.region_id === active.region_id &&
-      row.flavor_id !== active.flavor_id &&
-      usesPublishedBounds(row) &&
-      canCreateRuntime(row) &&
-      validBirthSizing(value, row),
-  );
+  return peerRuntimes(rows, active).filter((row) => validBirthSizing(value, row));
 }
 
 // Only the public request fields are serialized. Never spread a catalog

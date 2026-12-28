@@ -264,9 +264,14 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	if body.RegionID == "" {
 		body.RegionID = "rke2-lab"
 	}
+	managed := managedProjectCreation()
 	bounds := defaults(body.Autoscaling)
 	if !validName(body.Name, 64) || !validName(body.DefaultBranchName, 63) || body.RegionID != "rke2-lab" ||
 		body.PostgresVersion != 16 || body.FlavorID != "" || !bounds.valid() || len(body.Password) < 12 || len(body.Password) > 256 {
+		if managed {
+			s.dsgaCreationFailure(w, r, errDSGARuntimeUnavailable)
+			return
+		}
 		fail(w, r, 422, "invalid_project", "Check name, PostgreSQL 16, region, password and VM bounds")
 		return
 	}
@@ -277,6 +282,12 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	scope := "POST:/organizations/" + r.PathValue("org") + "/projects"
 	hash, legacyHash := s.createRequestHash(scope, body), requestHash(scope, body)
 	if s.replayCreate(w, r, key, hash, legacyHash, "project") {
+		return
+	}
+	// An accepted legacy operation keeps its original identity. New requests on
+	// a managed site must choose a published runtime before reserving anything.
+	if managed {
+		s.dsgaCreationFailure(w, r, errDSGARuntimeUnavailable)
 		return
 	}
 	suffix := stableSuffix(userFrom(r).ID, scope, key)

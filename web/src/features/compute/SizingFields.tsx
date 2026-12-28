@@ -12,7 +12,7 @@ import {
   sizingTransition,
   smallerStart,
 } from './sizing';
-import type { BirthChoices, Bounds, ModeDrafts } from './sizing';
+import type { BirthChoices, Bounds, ModeDrafts, computeInputHints } from './sizing';
 
 export function SizingFields({
   value,
@@ -21,6 +21,7 @@ export function SizingFields({
   memoryTargets,
   birth,
   defaults,
+  inputHints,
   cpuLocked = false,
   disabled,
   onChange,
@@ -31,6 +32,7 @@ export function SizingFields({
   memoryTargets?: number[];
   birth?: BirthChoices;
   defaults?: Bounds;
+  inputHints?: ReturnType<typeof computeInputHints>;
   cpuLocked?: boolean;
   disabled: boolean;
   onChange: (bounds: Bounds) => void;
@@ -40,6 +42,8 @@ export function SizingFields({
   const helpId = useId();
   const description = `${summaryId} ${helpId}`;
   const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits);
+  const peers = !cpuLocked && birth ? (fixed ? inputHints?.fixed : inputHints?.auto) : undefined;
+  const memoryHints = choices && [...choices, ...(peers?.ranges ?? [])];
   const modes = sizingModes(limits, cpuLocked, birth);
   const issue = sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked, birth);
   const policy = { limits, memoryStep, memoryTargets, cpuLocked, birth };
@@ -59,13 +63,14 @@ export function SizingFields({
         defaults?.min_cpu_milli,
         defaults?.max_cpu_milli,
         limits.max_cpu_milli,
+        ...(peers?.cpu ?? []),
       ].filter((v): v is number => typeof v === 'number'),
     ),
   ].sort((a, b) => a - b);
-  const lowMemory = [...new Set(choices?.map((p) => p.min_memory_mib))].sort((a, b) => a - b);
+  const lowMemory = [...new Set(memoryHints?.map((p) => p.min_memory_mib))].sort((a, b) => a - b);
   const highMemory = [
     ...new Set(
-      choices
+      memoryHints
         ?.filter((p) => p.min_memory_mib === value.min_memory_mib)
         .map((p) => p.max_memory_mib),
     ),
@@ -110,6 +115,7 @@ export function SizingFields({
     scale: number,
   ) {
     const cpu = scale === 1000;
+    const canExplore = cpu ? peers?.cpu.some((v) => v !== min) : manualMemory && choices;
     return (
       <label>
         {label}（{cpu ? 'vCPU' : 'GiB'}）
@@ -134,7 +140,7 @@ export function SizingFields({
           step={step / scale}
           value={Number.isFinite(value[key]) ? value[key] / scale : ''}
           disabled={disabled}
-          readOnly={(min === max && !(manualMemory && choices && !cpu)) || (cpu && cpuLocked)}
+          readOnly={(min === max && !canExplore) || (cpu && cpuLocked)}
           onChange={(event) => {
             // Preserve a typed zero as the beginning of a fractional vCPU.
             // A cleared field stays invalid until the user supplies a value.
@@ -226,11 +232,11 @@ export function SizingFields({
                 ))}
               </datalist>
               <p>
-                输入 GiB。{fixed ? '可选值' : '可选起步值'}为{' '}
+                输入 GiB。{fixed ? '建议值' : '建议起步值'}为{' '}
                 {lowMemory.map((v) => v / 1024).join('、')}。
               </p>
               {!fixed && highMemory.length > 0 && (
-                <p>此起步值支持的上限为 {highMemory.map((v) => v / 1024).join('、')} GiB。</p>
+                <p>与起步值配对的上限为 {highMemory.map((v) => v / 1024).join('、')} GiB。</p>
               )}
             </>
           )}
@@ -296,7 +302,10 @@ export function SizingFields({
           {issue ? issue.message : sizingSummary(value)}
         </p>
         <div id={helpId}>
-          <p>可选边界为 {resourceRange(limits)}。</p>
+          <p>当前规格范围为 {resourceRange(limits)}。</p>
+          {!!peers?.cpu.length && (
+            <p>也可填写同地域其他规格的 CPU 和内存。匹配后请手动切换，填写值会保留。</p>
+          )}
           {birth?.fixedCPUOnly && (
             <p>可在创建时自选 CPU，启动后保持所选值。内存需要匹配已验证的启动规格。</p>
           )}

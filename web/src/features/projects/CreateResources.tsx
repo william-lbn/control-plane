@@ -16,6 +16,7 @@ import {
   birthChoices,
   canCreateRuntime,
   computeChoiceLabel,
+  computeInputHints,
   computeRequest,
   matchingComputeChoices,
   resourceRange,
@@ -245,8 +246,13 @@ export function CreateResource({
   const managedRuntime =
     selectedRuntime && usesPublishedBounds(selectedRuntime) ? selectedRuntime : undefined;
   const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
+  // On refresh a withdrawn flavor has no selectedRuntime. Retain the exact
+  // draft and offer equivalent choices before asking the user to start over.
+  const matchingSource = managedRuntime ?? (!selectedRuntime ? rejectedRuntime : undefined);
   const matching =
-    managedRuntime && !sizingValid ? matchingComputeChoices(runtimes, managedRuntime, bounds) : [];
+    matchingSource && usesPublishedBounds(matchingSource) && (!selectedRuntime || !sizingValid)
+      ? matchingComputeChoices(runtimes, matchingSource, bounds)
+      : [];
 
   const branchCompute = branchComputeFields(branchComputeMode, includeWriter, password, bounds);
   const withEndpoint = branchCompute.create_endpoint;
@@ -460,7 +466,7 @@ export function CreateResource({
         selectRuntime &&
         reason instanceof ApiError &&
         reason.status === 422 &&
-        reason.code === 'invalid_dsga_bounds'
+        (reason.code === 'invalid_dsga_bounds' || reason.code === 'postgres_runtime_unavailable')
       )
         setRejectedRuntime(selectedRuntime);
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -828,7 +834,8 @@ export function CreateResource({
                   limits={managedRuntime.bounds}
                   memoryStep={managedRuntime.memory_slot_mib}
                   birth={birthChoices(managedRuntime)}
-                  defaults={managedRuntime.default_bounds}
+                  defaults={defaultBirthBounds(managedRuntime)}
+                  inputHints={computeInputHints(runtimes, managedRuntime)}
                   disabled={busy || !!operation}
                   onChange={(next) => {
                     if (validBirthSizing(next, managedRuntime))
@@ -837,33 +844,6 @@ export function CreateResource({
                     resetKey();
                   }}
                 />
-                {matching.length > 0 && (
-                  <div className="sizing-review">
-                    <p role="status">
-                      同版本、同地域有其他规格支持 {resourceRange(bounds)}。切换会保留填写值。
-                    </p>
-                    {matching.map((row) => (
-                      <button
-                        className="button"
-                        type="button"
-                        key={runtimeIdentity(row)}
-                        disabled={busy || !!operation}
-                        onClick={() => {
-                          const key = runtimeIdentity(row);
-                          drafts.current.set(key, computeRequest(bounds));
-                          setRuntimeKey(key);
-                          setBounds(computeRequest(bounds));
-                          setRejectedRuntime(undefined);
-                          setError('');
-                          setRefreshNotice('已切换规格，计算资源保持不变。请确认后再提交。');
-                          resetKey();
-                        }}
-                      >
-                        使用 {computeChoiceLabel(row)}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </>
             ) : (
               <div className="form-grid create-bounds">
@@ -959,6 +939,33 @@ export function CreateResource({
                 </label>
               </div>
             ))}
+          {matching.length > 0 && (
+            <div className="sizing-review">
+              <p role="status">
+                同版本、同地域有其他规格支持 {resourceRange(bounds)}。切换会保留填写值。
+              </p>
+              {matching.map((row) => (
+                <button
+                  className="button"
+                  type="button"
+                  key={runtimeIdentity(row)}
+                  disabled={busy || !!operation}
+                  onClick={() => {
+                    const key = runtimeIdentity(row);
+                    drafts.current.set(key, computeRequest(bounds));
+                    setRuntimeKey(key);
+                    setBounds(computeRequest(bounds));
+                    setRejectedRuntime(undefined);
+                    setError('');
+                    setRefreshNotice('已切换规格，计算资源保持不变。请确认后再提交。');
+                    resetKey();
+                  }}
+                >
+                  使用 {computeChoiceLabel(row)}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="create-actions">
             <button className="button" type="button" onClick={onClose} disabled={busy}>
               关闭

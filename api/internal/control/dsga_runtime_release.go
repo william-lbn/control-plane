@@ -138,10 +138,21 @@ type postgresRuntimeOption struct {
 	MinSelectableMaxCPU int                 `json:"min_selectable_max_cpu_milli,omitempty"`
 }
 
+// An explicitly disabled or empty DSGA setting still identifies a managed site.
+// A missing catalog must never make a different provisioner available.
+func managedProjectCreation() bool {
+	for _, name := range []string{"NEON_DSGA_RUNTIME_CATALOG", "NEON_DSGA_CREATION_POLICY", "NEON_DSGA_CREATE_ENABLED"} {
+		if _, configured := os.LookupEnv(name); configured {
+			return true
+		}
+	}
+	return false
+}
+
 // The two public projections and the sizing summary share one validated catalog snapshot.
 func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 	runtimes, flavors = []postgresRuntimeOption{}, []postgresRuntimeOption{}
-	if os.Getenv("NEON_DSGA_RUNTIME_CATALOG") == "" && os.Getenv("NEON_DSGA_CREATION_POLICY") == "" {
+	if !managedProjectCreation() {
 		return []postgresRuntimeOption{{PostgresVersion: 16, RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: 1024}}, flavors
 	}
 	if s.kube == nil {

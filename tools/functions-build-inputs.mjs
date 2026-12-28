@@ -1,9 +1,11 @@
 // The full build and publication must agree on the exact base images. A port
 // belongs to the registry authority, never to a repository component or tag.
+import { execFileSync } from 'node:child_process';
+import { confirmLocks, sourceLocks, sourcePaths } from './functions-build-receipt.mjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function pinnedImage(ref) {
   const invalid = () => { throw new Error('Expected a repository pinned by sha256'); };
@@ -74,10 +76,39 @@ export function checkLayout(directory, ref) {
   }
 }
 
+function reviewedLocks() {
+  const root = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
+  const revision = process.env.FUNCTIONS_SOURCE_COMMIT;
+  const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {
+    cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  });
+  if (!/^[a-f0-9]{40}$/.test(revision) || git('rev-parse', 'HEAD') !== revision + '\n') {
+    throw new Error('Expected the reviewed Functions commit');
+  }
+  const scope = sourcePaths();
+  // Indexed additions disappear from ls-files --others and are absent from HEAD.
+  git('diff', '--cached', '--quiet', revision, '--', ...scope);
+  // Include ignored files here. Docker COPY and the guest directory mount may see them.
+  if (git('ls-files', '--others', '-z', '--', ...scope)) throw new Error('Untracked Functions input');
+  const tree = git('ls-tree', '-rz', '--full-tree', revision, '--', ...scope);
+  return sourceLocks(tree, (path, mode) => {
+    const name = join(root, path);
+    const info = lstatSync(name);
+    if (realpathSync(name) !== name || !info.isFile() || Boolean(info.mode & 0o100) !== (mode === '100755')) {
+      throw new Error('Invalid Functions file or mode: ' + path);
+    }
+    return readFileSync(name);
+  });
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode, ...args] = process.argv.slice(2);
   const readLock = (name) => JSON.parse(readFileSync(new URL('../containers/' + name, import.meta.url)));
-  if (mode === 'derived' && args.length === 3) {
+  if (mode === 'locks' && !args.length) {
+    process.stdout.write(reviewedLocks());
+  } else if (mode === 'verify-locks' && !args.length) {
+    confirmLocks(readFileSync(new URL('../artifacts/functions-vm/input-locks.sha256', import.meta.url)), reviewedLocks());
+  } else if (mode === 'derived' && args.length === 3) {
     const go = args[2] || readLock('builders.lock.json').images.go;
     const refs = [args[0], args[1], go].map(pinnedImage);
     for (const [i, key] of ['PARENT', 'RUNNER', 'GO_BUILDER'].entries()) {
@@ -90,6 +121,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (mode === 'full') {
       console.log([inputs.go, inputs.node, inputs.builder, inputs.daemon, inputs.snapshot].join('\n'));
     } else {
+      confirmLocks(readFileSync(new URL('../artifacts/functions-vm/input-locks.sha256', import.meta.url)), reviewedLocks());
       console.log('GO_BUILDER_IMAGE=' + inputs.go);
       console.log('FUNCTIONS_NODE_BUILDER_IMAGE=' + inputs.node);
       console.log('DEBIAN_SNAPSHOT=' + inputs.snapshot);
