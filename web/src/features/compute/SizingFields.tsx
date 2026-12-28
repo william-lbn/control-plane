@@ -45,6 +45,31 @@ export function SizingFields({
   const policy = { limits, memoryStep, memoryTargets, cpuLocked, birth };
   const [drafts, setDrafts] = useState<ModeDrafts>({});
   const [review, setReview] = useState(false);
+  const [manualMemory, setManualMemory] = useState(false);
+  const cpuOptions = useId();
+  const lowMemoryOptions = useId();
+  const highMemoryOptions = useId();
+  // Derive hints from this response. Text input remains available between
+  // CPU hints and the exact memory pair is checked again on submission.
+  const cpuValues = [
+    ...new Set(
+      [
+        limits.min_cpu_milli,
+        birth?.maxCPUFloor,
+        defaults?.min_cpu_milli,
+        defaults?.max_cpu_milli,
+        limits.max_cpu_milli,
+      ].filter((v): v is number => typeof v === 'number'),
+    ),
+  ].sort((a, b) => a - b);
+  const lowMemory = [...new Set(choices?.map((p) => p.min_memory_mib))].sort((a, b) => a - b);
+  const highMemory = [
+    ...new Set(
+      choices
+        ?.filter((p) => p.min_memory_mib === value.min_memory_mib)
+        .map((p) => p.max_memory_mib),
+    ),
+  ].sort((a, b) => a - b);
   const [previous, setPrevious] = useState<Bounds>();
   const smaller = smallerStart(value, fixed, policy);
   const undo = rememberedSizing(previous, fixed, policy);
@@ -90,6 +115,16 @@ export function SizingFields({
         {label}（{cpu ? 'vCPU' : 'GiB'}）
         <input
           type="number"
+          list={
+            cpu
+              ? cpuOptions
+              : choices
+                ? key === 'min_memory_mib'
+                  ? lowMemoryOptions
+                  : highMemoryOptions
+                : undefined
+          }
+          inputMode="decimal"
           required
           aria-label={label}
           aria-describedby={description}
@@ -97,11 +132,13 @@ export function SizingFields({
           min={min / scale}
           max={max / scale}
           step={step / scale}
-          value={value[key] ? value[key] / scale : ''}
+          value={Number.isFinite(value[key]) ? value[key] / scale : ''}
           disabled={disabled}
-          readOnly={min === max || (cpu && cpuLocked)}
+          readOnly={(min === max && !(manualMemory && choices && !cpu)) || (cpu && cpuLocked)}
           onChange={(event) => {
-            const result = { ...value, [key]: Number(event.target.value) * scale };
+            // Preserve a typed zero as the beginning of a fractional vCPU.
+            // A cleared field stays invalid until the user supplies a value.
+            const result = { ...value, [key]: event.currentTarget.valueAsNumber * scale };
             edit(fixed ? fixedBounds(result) : result);
           }}
         />
@@ -143,6 +180,11 @@ export function SizingFields({
           </button>
         </div>
       )}
+      <datalist id={cpuOptions}>
+        {cpuValues.map((cpu) => (
+          <option key={cpu} value={cpu / 1000} />
+        ))}
+      </datalist>
       {field(
         'min_cpu_milli',
         fixed ? 'CPU' : '最小 CPU',
@@ -161,6 +203,40 @@ export function SizingFields({
           1000,
         )}
       {choices && (
+        <div className="sizing-review">
+          <button
+            type="button"
+            className="button"
+            aria-pressed={manualMemory}
+            disabled={disabled}
+            onClick={() => setManualMemory(!manualMemory)}
+          >
+            {manualMemory ? '从可用组合选择' : '手动填写内存'}
+          </button>
+          {manualMemory && (
+            <>
+              <datalist id={lowMemoryOptions}>
+                {lowMemory.map((mib) => (
+                  <option key={mib} value={mib / 1024} />
+                ))}
+              </datalist>
+              <datalist id={highMemoryOptions}>
+                {highMemory.map((mib) => (
+                  <option key={mib} value={mib / 1024} />
+                ))}
+              </datalist>
+              <p>
+                输入 GiB。{fixed ? '可选值' : '可选起步值'}为{' '}
+                {lowMemory.map((v) => v / 1024).join('、')}。
+              </p>
+              {!fixed && highMemory.length > 0 && (
+                <p>此起步值支持的上限为 {highMemory.map((v) => v / 1024).join('、')} GiB。</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {choices && !manualMemory && (
         <label>
           {fixed ? '内存' : '内存伸缩范围'}（GiB）
           <select
@@ -174,6 +250,11 @@ export function SizingFields({
               if (pair) edit({ ...value, ...pair });
             }}
           >
+            {!matchesBirthRange(value, choices) && (
+              <option value={-1} disabled>
+                请选择可用组合
+              </option>
+            )}
             {choices.map((p, i) => (
               <option key={p.min_memory_mib + '-' + p.max_memory_mib} value={i}>
                 {p.min_memory_mib === p.max_memory_mib
@@ -184,7 +265,7 @@ export function SizingFields({
           </select>
         </label>
       )}
-      {!choices &&
+      {(!choices || manualMemory) &&
         field(
           'min_memory_mib',
           fixed ? '内存' : '最小内存',
@@ -193,7 +274,7 @@ export function SizingFields({
           memoryStep,
           1024,
         )}
-      {!choices &&
+      {(!choices || manualMemory) &&
         !fixed &&
         field(
           'max_memory_mib',
@@ -216,6 +297,9 @@ export function SizingFields({
         </p>
         <div id={helpId}>
           <p>可选边界为 {resourceRange(limits)}。</p>
+          {birth?.fixedCPUOnly && (
+            <p>可在创建时自选 CPU，启动后保持所选值。内存需要匹配已验证的启动规格。</p>
+          )}
           {!review && smaller && (
             <button className="button" type="button" onClick={reduceStart} disabled={disabled}>
               {fixed ? '使用较小固定规格' : '降低起步配置'} · {resourceRange(smaller)}

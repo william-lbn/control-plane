@@ -10759,6 +10759,10 @@
             "type": "boolean",
             "description": "Platform creation gate; not observed Compute readiness or production certification."
           },
+          "fixed_cpu_only": {
+            "type": "boolean",
+            "description": "When true, choose equal min_cpu_milli and max_cpu_milli within the published CPU envelope. Each new Compute keeps this choice. It cannot scale CPU in place. Memory pairs remain subject to qualification."
+          },
           "memory_scaling": {
             "type": "string",
             "enum": [

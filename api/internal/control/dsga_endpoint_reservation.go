@@ -307,11 +307,7 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 	if err != nil || !policy.Creation.RetainedCatalog {
 		return empty, errDSGARuntimeUnavailable
 	}
-	bounds := policy.initialBounds()
-	if body.Autoscaling != nil {
-		bounds = *body.Autoscaling
-	}
-	creation, err := policy.reserveComputeSelection(bounds)
+	bounds, creation, err := policy.requestedCompute(body.Autoscaling)
 	if err != nil {
 		return empty, err
 	}

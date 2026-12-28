@@ -103,6 +103,7 @@ type ComputeBounds = {
   max_memory_mib: number;
 };
 export type PostgresRuntime = {
+  fixed_cpu_only?: boolean;
   memory_birth_ranges?: MemoryBirthRange[];
   min_selectable_max_cpu_milli?: number;
   flavor_id?: string;

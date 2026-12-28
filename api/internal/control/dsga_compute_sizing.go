@@ -22,12 +22,29 @@ func (row dsgaProjectPolicy) containsCompute(b createBounds) bool {
 		b.MaxMem <= row.Bounds.MaxMem && (uint64(b.MinMem)<<20)%slot == 0 && (uint64(b.MaxMem)<<20)%slot == 0
 }
 
+// Each new project and endpoint passes the same selected values to admission
+// and to the immutable payload. Defaults apply only to an absent selection.
+func (row dsgaProjectPolicy) requestedCompute(input *createBounds) (createBounds, dsgaCreationPolicy, error) {
+	b := row.initialBounds()
+	if input != nil {
+		b = *input
+	}
+	c, err := row.reserveComputeSelection(b)
+	if err != nil {
+		return createBounds{}, dsgaCreationPolicy{}, err
+	}
+	return b, c, nil
+}
+
 // Only qualified ordinary-page v5 runtimes support proportional CPU burst.
 // In particular, a compact or cache-only image cannot become elastic just
 // because a catalog author supplied broader boundaries.
 func (row dsgaProjectPolicy) validateComputeSizing() error {
 	if row.ComputeSizing == nil {
 		return nil
+	}
+	if row.selectableCompact() {
+		return row.validateCompactSizing()
 	}
 	v := row.Creation.VM
 	s := v.supply()
@@ -95,6 +112,15 @@ func (row dsgaProjectPolicy) creationForBounds(b createBounds) (dsgaCreationPoli
 	}
 	if !row.supportsBirthMemory(b.MinMem, b.MaxMem) {
 		return dsgaCreationPolicy{}, errDSGAProjectBounds
+	}
+	if row.selectableCompact() {
+		if b.MinCPU != b.MaxCPU {
+			return dsgaCreationPolicy{}, errDSGAProjectBounds
+		}
+		if err := row.validateCompactSizing(); err != nil {
+			return dsgaCreationPolicy{}, err
+		}
+		return row.bindCompactSize(b)
 	}
 	resources, err := row.projectRunner(b)
 	if err != nil {

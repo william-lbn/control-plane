@@ -9,7 +9,11 @@ export function fixedBounds(value: Bounds): Bounds {
   return { ...value, max_cpu_milli: value.min_cpu_milli, max_memory_mib: value.min_memory_mib };
 }
 
-export type BirthChoices = { ranges: MemoryBirthRange[]; maxCPUFloor: number };
+export type BirthChoices = {
+  ranges: MemoryBirthRange[];
+  maxCPUFloor: number;
+  fixedCPUOnly?: boolean;
+};
 type SizingIssue = { field: 'cpu' | 'memory'; message: string };
 
 export function sizingIssue(
@@ -40,6 +44,9 @@ export function sizingIssue(
   }
   if (lowCPU > highCPU) {
     return { field: 'cpu', message: '最小 CPU 不能超过最大 CPU。' };
+  }
+  if (birth?.fixedCPUOnly && lowCPU !== highCPU) {
+    return { field: 'cpu', message: '当前规格支持自选固定 CPU，请将上下限设为相同值。' };
   }
   if (birth && highCPU < birth.maxCPUFloor) {
     return { field: 'cpu', message: `CPU 上限至少为 ${birth.maxCPUFloor / 1000} vCPU。` };
@@ -138,7 +145,11 @@ export function birthChoices(runtime: PostgresRuntime) {
     maxCPUFloor % 250 === 0 &&
     maxCPUFloor >= limits.min_cpu_milli &&
     maxCPUFloor <= limits.max_cpu_milli;
-  return { ranges: validFloor ? ranges : [], maxCPUFloor };
+  return {
+    ranges: validFloor ? ranges : [],
+    maxCPUFloor,
+    ...(runtime.fixed_cpu_only ? { fixedCPUOnly: true } : {}),
+  };
 }
 
 export function matchesBirthRange(value: Bounds, choices: MemoryBirthRange[]) {
@@ -150,7 +161,11 @@ export function matchesBirthRange(value: Bounds, choices: MemoryBirthRange[]) {
 export function canCreateRuntime(runtime: PostgresRuntime) {
   if (!runtime.create_enabled) return false;
   if (!usesPublishedBounds(runtime)) return true;
-  if (!birthChoices(runtime).ranges.length) return false;
+  const { ranges } = birthChoices(runtime);
+  if (!ranges.length) return false;
+  // Never turn an envelope into an order on a fixed-CPU runtime.
+  if (runtime.fixed_cpu_only && (!runtime.default_bounds || runtime.memory_scaling !== 'fixed'))
+    return false;
   return !runtime.default_bounds || validBirthSizing(runtime.default_bounds, runtime);
 }
 
@@ -159,6 +174,7 @@ export function availabilityLabel(runtime: PostgresRuntime) {
   if (!canCreateRuntime(runtime)) return ' · 无可用资源组合';
   if (!usesPublishedBounds(runtime)) return '';
   const { ranges } = birthChoices(runtime);
+  if (runtime.fixed_cpu_only) return ' · 自选固定 CPU';
   const variable = ranges.some((pair) => pair.min_memory_mib !== pair.max_memory_mib);
   return variable ? ' · PG 内存自动伸缩' : ' · 固定内存';
 }
@@ -194,8 +210,33 @@ export function sizingModes(limits: Bounds, cpuLocked: boolean, birth?: BirthCho
     !birth || memoryChoicesForMode(birth.ranges, fixed, limits).length > 0;
   return {
     fixed: !locked && available(true),
-    auto: !isFixedSize(limits) && available(false),
+    auto: !birth?.fixedCPUOnly && !isFixedSize(limits) && available(false),
   };
+}
+
+// A matching flavor is only a suggestion. The user must explicitly select it.
+// Never switch PostgreSQL versions, sites or bounds to make a request fit.
+export function matchingComputeChoices(
+  rows: PostgresRuntime[],
+  active: PostgresRuntime,
+  value: Bounds,
+) {
+  return rows.filter(
+    (row) =>
+      row.postgres_version === active.postgres_version &&
+      row.region_id === active.region_id &&
+      row.flavor_id !== active.flavor_id &&
+      usesPublishedBounds(row) &&
+      canCreateRuntime(row) &&
+      validBirthSizing(value, row),
+  );
+}
+
+// Only the public request fields are serialized. Never spread a catalog
+// record or a remembered draft including possible extra properties.
+export function computeRequest(value: Bounds) {
+  const { min_cpu_milli, max_cpu_milli, min_memory_mib, max_memory_mib } = value;
+  return { min_cpu_milli, max_cpu_milli, min_memory_mib, max_memory_mib };
 }
 
 export type ModeDrafts = { fixed?: Bounds; auto?: Bounds };

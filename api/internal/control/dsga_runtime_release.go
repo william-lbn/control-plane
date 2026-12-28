@@ -124,6 +124,7 @@ func selectDSGAFlavorPolicy(namespace string, version uint32, region, flavor str
 // 公开投影仅包含产品选择项，绝不返回镜像、Service UID、节点或私有凭据来源。
 // create_enabled表示平台开关，不表示创建完成；实际就绪仍由Operation及SQL回读决定。
 type postgresRuntimeOption struct {
+	FixedCPUOnly        bool                `json:"fixed_cpu_only,omitempty"`
 	DefaultBounds       *createBounds       `json:"default_bounds,omitempty"`
 	PostgresVersion     uint32              `json:"postgres_version"`
 	RegionID            string              `json:"region_id"`
@@ -159,6 +160,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 		if p.ComputeSizing != nil {
 			initial := p.initialBounds()
 			option.DefaultBounds = &initial
+			option.FixedCPUOnly = p.selectableCompact()
 		}
 		if p.Creation.VM.fixedMemoryProfile() {
 			option.MemoryScaling = "fixed"

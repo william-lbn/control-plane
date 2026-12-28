@@ -16,6 +16,9 @@ import {
   birthChoices,
   canCreateRuntime,
   computeChoiceLabel,
+  computeRequest,
+  matchingComputeChoices,
+  resourceRange,
   defaultBirthBounds,
   publishedComputeChoices,
   usesPublishedBounds,
@@ -242,6 +245,8 @@ export function CreateResource({
   const managedRuntime =
     selectedRuntime && usesPublishedBounds(selectedRuntime) ? selectedRuntime : undefined;
   const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
+  const matching =
+    managedRuntime && !sizingValid ? matchingComputeChoices(runtimes, managedRuntime, bounds) : [];
 
   const branchCompute = branchComputeFields(branchComputeMode, includeWriter, password, bounds);
   const withEndpoint = branchCompute.create_endpoint;
@@ -306,7 +311,9 @@ export function CreateResource({
         : validSizing(bounds, current.bounds, current.memory_slot_mib);
       setRuntimeKey(key);
       if (!valid) {
-        setBounds(defaultBirthBounds(current, drafts.current.get(key)));
+        // Preserve a rejected managed draft. A live capacity refresh must
+        // never select a larger (potentially billable) compute on its own.
+        if (!usesPublishedBounds(current)) setBounds(defaultBirthBounds(current));
         resetKey();
       }
       setRuntimeRevision((n) => n + 1);
@@ -314,7 +321,9 @@ export function CreateResource({
       setRefreshNotice(
         valid
           ? '已更新可用规格，保留了当前选择。请确认后再提交。'
-          : '原范围已不可用，已载入有效的资源范围。请确认后再提交。',
+          : usesPublishedBounds(current)
+            ? '当前规格已变化，已保留你的填写内容。请调整资源或选择合适的规格后再提交。'
+            : '原范围已不可用，已载入有效的资源范围。请确认后再提交。',
       );
     } catch {
       if (mounted.current) setRefreshNotice('获取规格失败，已保留当前填写内容，请稍后再试。');
@@ -392,7 +401,7 @@ export function CreateResource({
             postgres_version: selectedRuntime!.postgres_version,
             ...(selectedRuntime!.flavor_id ? { flavor_id: selectedRuntime!.flavor_id } : {}),
             password,
-            autoscaling: bounds,
+            autoscaling: computeRequest(bounds),
           }
         : kind === 'branch'
           ? {
@@ -422,7 +431,7 @@ export function CreateResource({
               type: endpointType,
               ...(selectedRuntime?.flavor_id ? { flavor_id: selectedRuntime.flavor_id } : {}),
               ...(endpointType === 'read_write' ? { password } : {}),
-              autoscaling: bounds,
+              autoscaling: computeRequest(bounds),
             };
     try {
       if (!requestKey.current) requestKey.current = newRequestKey();
@@ -812,20 +821,50 @@ export function CreateResource({
           {(kind !== 'branch' || withEndpoint) &&
             (!selectRuntime || !!selectedRuntime) &&
             (managedRuntime ? (
-              <SizingFields
-                key={runtimeKey + ':' + runtimeRevision}
-                value={bounds}
-                limits={managedRuntime.bounds}
-                memoryStep={managedRuntime.memory_slot_mib}
-                birth={birthChoices(managedRuntime)}
-                defaults={managedRuntime.default_bounds}
-                disabled={busy || !!operation}
-                onChange={(next) => {
-                  if (validBirthSizing(next, managedRuntime)) drafts.current.set(runtimeKey, next);
-                  setBounds(next);
-                  resetKey();
-                }}
-              />
+              <>
+                <SizingFields
+                  key={runtimeKey + ':' + runtimeRevision}
+                  value={bounds}
+                  limits={managedRuntime.bounds}
+                  memoryStep={managedRuntime.memory_slot_mib}
+                  birth={birthChoices(managedRuntime)}
+                  defaults={managedRuntime.default_bounds}
+                  disabled={busy || !!operation}
+                  onChange={(next) => {
+                    if (validBirthSizing(next, managedRuntime))
+                      drafts.current.set(runtimeKey, next);
+                    setBounds(next);
+                    resetKey();
+                  }}
+                />
+                {matching.length > 0 && (
+                  <div className="sizing-review">
+                    <p role="status">
+                      同版本、同地域有其他规格支持 {resourceRange(bounds)}。切换会保留填写值。
+                    </p>
+                    {matching.map((row) => (
+                      <button
+                        className="button"
+                        type="button"
+                        key={runtimeIdentity(row)}
+                        disabled={busy || !!operation}
+                        onClick={() => {
+                          const key = runtimeIdentity(row);
+                          drafts.current.set(key, computeRequest(bounds));
+                          setRuntimeKey(key);
+                          setBounds(computeRequest(bounds));
+                          setRejectedRuntime(undefined);
+                          setError('');
+                          setRefreshNotice('已切换规格，计算资源保持不变。请确认后再提交。');
+                          resetKey();
+                        }}
+                      >
+                        使用 {computeChoiceLabel(row)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
             ) : (
               <div className="form-grid create-bounds">
                 {(!selectRuntime ||
