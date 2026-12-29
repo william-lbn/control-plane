@@ -32,6 +32,7 @@ func managedAdmissionResource(workload map[string]any) bool {
 }
 
 func (s *server) decorateEndpoints(ctx context.Context, items []record) {
+	s.decorateLifecycleCapabilities(ctx, items)
 	var ids []string
 	observations := make(map[string]admissionWorkload)
 	for _, item := range items {

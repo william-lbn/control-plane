@@ -12,11 +12,12 @@ type birthMemoryRange struct {
 }
 
 // A v5 Runner's CPU limit may be at most four times the selected Guest
-// maximum. Use the same inequality and the public 250m CPU granularity.
+// maximum. Round the ceiling up on the same grid used by admission.
 func (row dsgaProjectPolicy) minSelectableMaxCPU() int {
 	if row.ComputeSizing == nil && row.Creation.VM.ProtocolVersion == 5 {
 		limit := row.Creation.VM.RunnerPodResources.CPULimitMilli
-		return max(row.Bounds.MinCPU, int((limit+999)/1000)*250)
+		const burstPerStep = 4 * dsgaCPUStepMilli
+		return max(row.Bounds.MinCPU, int((limit+burstPerStep-1)/burstPerStep)*dsgaCPUStepMilli)
 	}
 	return row.Bounds.MinCPU
 }

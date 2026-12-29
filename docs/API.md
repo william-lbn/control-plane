@@ -1,7 +1,7 @@
 # 实际 API 合同
 
 OpenAPI 3 合同的权威源是 [openapi-v1.json](../contracts/openapi-v1.json)。
-版本 0.94.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
+版本 0.96.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
 运行 Swagger 位于 `/api/docs`，JSON 位于 `/api/openapi.json`。
 本合同是自托管 `/api/v1`，不声称兼容 Neon SaaS `/api/v2`。
 
@@ -18,7 +18,7 @@ Session：POST /auth/login，浏览器保存 Session/CSRF Cookie。Cookie 写请
 request_id/operation_id/error_code，再由显式 retry 接口恢复可重试操作。
 版本、参数、密码规则和每个错误响应均以 JSON 合同及实际 handler 为准。
 
-[项目计算默认值与创建时覆盖](PROJECT-COMPUTE-DEFAULTS.md)说明新实例的继承规则、修订冲突和恢复发行默认值的方法。
+[项目计算默认值与创建时覆盖](PROJECT-COMPUTE-DEFAULTS.md)说明如何独立设置未来计算的规格和空闲缩零策略，以及如何按版本更新已有实例。恢复前请核对实例状态和当前调用者的 `lifecycle_capability.resume_mode`。
 
 ## 2. 操作索引
 

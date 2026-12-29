@@ -1,5 +1,6 @@
-import type { Project, PostgresRuntime } from '../../api';
+import type { Project, PostgresRuntime, IdlePolicy } from '../../api';
 import type { ProjectComputeDefaults } from '../../api/projectDefaults';
+import { idleIssue, idleLimits, idleRequest, idleTimeoutAllowed } from '../compute/idlePolicy.ts';
 import type { Bounds } from '../compute/sizing';
 import {
   canCreateRuntime,
@@ -46,6 +47,55 @@ export function matchesEndpointProject(project: ProjectScope, value: ProjectComp
   );
 }
 
+// An older server may omit the whole group. A partial or inconsistent
+// response is never permission to enable automatic suspension.
+export function creationIdleIssue(
+  value: ProjectComputeDefaults,
+  runtime: PostgresRuntime,
+  requested: IdlePolicy | null,
+  inheritSizing: boolean,
+) {
+  // A stale saved flavor may be unavailable even though a different
+  // selected flavor offers automatic suspension. Check the actual choice.
+  const cap = runtime.lifecycle_capability;
+  const other = value.lifecycle_capability;
+  if (
+    value.lifecycle === undefined &&
+    value.lifecycle_inherited === undefined &&
+    !cap &&
+    !other &&
+    requested === null
+  )
+    return '';
+  if (
+    !value.lifecycle ||
+    typeof value.lifecycle_inherited !== 'boolean' ||
+    typeof value.lifecycle.scale_to_zero !== 'boolean' ||
+    !Number.isSafeInteger(value.lifecycle.idle_timeout_seconds) ||
+    value.lifecycle.idle_timeout_seconds <= 0 ||
+    !idleLimits(cap) ||
+    !idleLimits(other) ||
+    (inheritSizing &&
+      (cap.enabled !== other.enabled ||
+        cap.can_disable !== other.can_disable ||
+        cap.reason !== other.reason ||
+        cap.min_idle_timeout_seconds !== other.min_idle_timeout_seconds ||
+        cap.max_idle_timeout_seconds !== other.max_idle_timeout_seconds ||
+        cap.step_seconds !== other.step_seconds ||
+        cap.default_idle_timeout_seconds !== other.default_idle_timeout_seconds ||
+        cap.default_scale_to_zero !== other.default_scale_to_zero))
+  ) {
+    return '项目与规格的空闲策略信息不完整或不一致，请重新读取。';
+  }
+  if (
+    requested === null &&
+    !value.lifecycle.scale_to_zero &&
+    idleTimeoutAllowed(value.lifecycle.idle_timeout_seconds, cap)
+  )
+    return '';
+  return idleIssue(requested ?? value.lifecycle, cap);
+}
+
 // The absence of a draft means inheritance. An invalid override must never
 // fall back to inheritance, even if the default still resolves.
 export function endpointComputeFields(
@@ -53,6 +103,7 @@ export function endpointComputeFields(
   value: ProjectComputeDefaults | undefined,
   runtime: PostgresRuntime | undefined,
   draft: Bounds | null,
+  idle: IdlePolicy | null = null,
 ) {
   if (
     !value ||
@@ -63,10 +114,12 @@ export function endpointComputeFields(
     runtime.postgres_version !== project.postgres_version ||
     runtime.region_id !== project.region_id ||
     !usesPublishedBounds(runtime) ||
-    !canCreateRuntime(runtime)
+    !canCreateRuntime(runtime) ||
+    !!creationIdleIssue(value, runtime, idle, draft === null)
   )
     return undefined;
   const catalog_version = value.catalog_version;
+  const override = idle ? { lifecycle: idleRequest(idle) } : {};
   if (draft === null) {
     if (
       value.stale ||
@@ -74,10 +127,15 @@ export function endpointComputeFields(
       !validBirthSizing(value.autoscaling, runtime)
     )
       return undefined;
-    return { compute_defaults_revision: value.revision, catalog_version };
+    return { compute_defaults_revision: value.revision, catalog_version, ...override };
   }
   if (!validBirthSizing(draft, runtime)) return undefined;
-  return { flavor_id: runtime.flavor_id, autoscaling: computeRequest(draft), catalog_version };
+  return {
+    flavor_id: runtime.flavor_id,
+    autoscaling: computeRequest(draft),
+    catalog_version,
+    ...(idle === null && value.lifecycle ? { lifecycle_revision: value.revision } : override),
+  };
 }
 
 export function validLegacyBounds(value: Bounds, runtime?: PostgresRuntime) {

@@ -289,6 +289,9 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 			return empty, errDSGACreationConflict
 		}
 		if !r.Accepted {
+			if _, err := s.frozenLifecycle(r.Draft); err != nil {
+				return empty, err
+			}
 			source, err := readDSGARetainedWriter(ctx, tx, p)
 			if err != nil || source != *r.Draft.CredentialSource {
 				return empty, errDSGACreationConflict
@@ -308,7 +311,7 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 		return empty, err
 	}
 	// Resolve only new intents. Earlier keys retain their exact frozen selection.
-	policy, bounds, creation, err := s.resolveEndpointCompute(ctx, tx, project, version, region, body)
+	policy, bounds, creation, idle, err := s.resolveEndpointCompute(ctx, tx, project, version, region, body)
 	if err != nil {
 		return empty, err
 	}
@@ -348,7 +351,7 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 	}
 	r = dsgaProjectReservation{Actor: actor, KeyHash: keyHash(key), RequestHash: hash, Scope: scope, Org: org,
 		Operation: newID("op_"), BaseAction: "create_endpoint",
-		Draft: dsgaCreationDraft{ProtocolVersion: 1, Region: region, Payload: p, Plan: plan, CredentialSource: &source}}
+		Draft: dsgaCreationDraft{ProtocolVersion: 1, Region: region, Payload: p, Plan: plan, CredentialSource: &source, Lifecycle: &idle}}
 	raw, err := json.Marshal(r.Draft)
 	if err != nil {
 		return empty, err
@@ -397,6 +400,10 @@ func (s *server) acceptDSGAEndpoint(ctx context.Context, r dsgaProjectReservatio
 		}
 		return false, tx.Commit(ctx)
 	}
+	idle, err := s.frozenLifecycle(current.Draft)
+	if err != nil {
+		return false, err
+	}
 	source, err := readDSGARetainedWriter(ctx, tx, p)
 	if err != nil || source != *current.Draft.CredentialSource {
 		return false, errDSGACreationConflict
@@ -424,10 +431,10 @@ func (s *server) acceptDSGAEndpoint(ctx context.Context, r dsgaProjectReservatio
 	plan.Credentials = credential
 	name := kubeName(p.EndpointID)
 	if _, err := tx.Exec(ctx, `INSERT INTO endpoints(id,project_id,branch_id,selector,workload_kind,workload_name,service_name,state,
- role_name,database_name,min_cpu_milli,max_cpu_milli,min_memory_mib,max_memory_mib,slot_size_mib,scale_to_zero,endpoint_type,created_at,updated_at)
- VALUES($1,$2,$3,$4,'neonvm',$5,$5,'provisioning',$6,$7,$8,$9,$10,$11,$12,false,$13,clock_timestamp(),clock_timestamp())`,
+ role_name,database_name,min_cpu_milli,max_cpu_milli,min_memory_mib,max_memory_mib,slot_size_mib,scale_to_zero,idle_timeout_seconds,endpoint_type,created_at,updated_at)
+ VALUES($1,$2,$3,$4,'neonvm',$5,$5,'provisioning',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,clock_timestamp(),clock_timestamp())`,
 		p.EndpointID, p.ProjectID, p.BranchID, selector(p.EndpointID), name, dsgaApplicationRole, dsgaApplicationDatabase,
-		p.MinCPU, p.MaxCPU, p.MinMem, p.MaxMem, plan.MemorySlotBytes/(1<<20), p.EndpointType); err != nil {
+		p.MinCPU, p.MaxCPU, p.MinMem, p.MaxMem, plan.MemorySlotBytes/(1<<20), idle.ScaleToZero, idle.IdleTimeoutSeconds, p.EndpointType); err != nil {
 		return false, err
 	}
 	if err := addDSGACreateOperation(ctx, tx, r.BaseAction, "endpoint", p.EndpointID, p.ProjectID, r.Operation, r.Actor, request, p, plan, key, r.RequestHash, dsgaEndpointCreateSteps()); err != nil {

@@ -9,11 +9,48 @@ export function fixedBounds(value: Bounds): Bounds {
   return { ...value, max_cpu_milli: value.min_cpu_milli, max_memory_mib: value.min_memory_mib };
 }
 
+// Older catalogs advertise no quantum. The original wire protocol permits quarter cores.
+const legacyCpuStepMilli = 250;
+
+export function creationCpuStep(step?: number) {
+  if (step === undefined) return legacyCpuStepMilli;
+  if (!Number.isSafeInteger(step) || step <= 0) return undefined;
+  return step;
+}
+
 export type BirthChoices = {
+  cpuStepMilli?: number;
   ranges: MemoryBirthRange[];
   maxCPUFloor: number;
   fixedCPUOnly?: boolean;
 };
+
+// Never let a native range control silently round a typed or stale value.
+// Dragging one end keeps the other end and the selected memory pair intact.
+export function cpuTracks(value: Bounds, limits: Bounds, fixed: boolean, birth: BirthChoices) {
+  const step = creationCpuStep(birth.cpuStepMilli);
+  if (!step || !birth.ranges.length || (birth.fixedCPUOnly && !fixed)) return [];
+  const floor = birth.maxCPUFloor;
+  const lo = value.min_cpu_milli;
+  const hi = value.max_cpu_milli;
+  const min = limits.min_cpu_milli;
+  const max = limits.max_cpu_milli;
+  if (
+    ![lo, hi, min, max, floor].every((v) => Number.isSafeInteger(v) && v > 0 && v % step === 0) ||
+    !(min <= lo && lo <= hi && min <= floor && floor <= hi && hi <= max) ||
+    (fixed && lo !== hi)
+  )
+    return [];
+  if (fixed)
+    return floor < max
+      ? [{ key: 'min_cpu_milli' as const, label: '固定算力', min: floor, max, step }]
+      : [];
+  return [
+    { key: 'min_cpu_milli' as const, label: '起步算力', min, max: hi, step },
+    { key: 'max_cpu_milli' as const, label: '算力上限', min: Math.max(floor, lo), max, step },
+  ].filter((track) => track.min < track.max);
+}
+
 type SizingIssue = { field: 'cpu' | 'memory'; message: string };
 
 export function sizingIssue(
@@ -23,6 +60,7 @@ export function sizingIssue(
   memoryTargets?: number[],
   cpuLocked = false,
   birth?: BirthChoices,
+  publishedStep?: number,
 ): SizingIssue | undefined {
   const {
     min_cpu_milli: lowCPU,
@@ -31,16 +69,24 @@ export function sizingIssue(
     max_memory_mib: highMem,
   } = value;
   const positive = (v: number) => Number.isSafeInteger(v) && v > 0;
+  const step = creationCpuStep(birth ? birth.cpuStepMilli : publishedStep);
   if (cpuLocked && (lowCPU !== limits.min_cpu_milli || highCPU !== limits.max_cpu_milli)) {
     return { field: 'cpu', message: 'CPU 边界与创建时不一致，请刷新实例信息。' };
   }
+  if (!cpuLocked && !step)
+    return { field: 'cpu', message: '当前预设缺少有效的 CPU 步长，请刷新规格目录。' };
   if (
     ![lowCPU, highCPU].every(positive) ||
     !(limits.min_cpu_milli <= lowCPU && highCPU <= limits.max_cpu_milli) ||
-    lowCPU % 250 !== 0 ||
-    highCPU % 250 !== 0
+    (!cpuLocked && step !== undefined && (lowCPU % step !== 0 || highCPU % step !== 0))
   ) {
-    return { field: 'cpu', message: '请在允许范围内按 0.25 vCPU 的步长填写 CPU。' };
+    return {
+      field: 'cpu',
+      message:
+        !cpuLocked && step
+          ? `请在允许范围内按 ${step / 1000} vCPU 的步长填写 CPU。`
+          : '当前实例的 CPU 边界不可用。',
+    };
   }
   if (lowCPU > highCPU) {
     return { field: 'cpu', message: '最小 CPU 不能超过最大 CPU。' };
@@ -76,8 +122,9 @@ export function validSizing(
   memoryStep: number,
   memoryTargets?: number[],
   cpuLocked = false,
+  cpuStepMilli?: number,
 ) {
-  return !sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked);
+  return !sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked, undefined, cpuStepMilli);
 }
 
 export function publishedComputeChoices(
@@ -134,20 +181,30 @@ export function usesPublishedBounds(runtime: PostgresRuntime) {
 export function birthChoices(runtime: PostgresRuntime) {
   const limits = runtime.bounds;
   const { min_memory_mib, max_memory_mib } = limits;
+  const step = creationCpuStep(runtime.cpu_step_milli);
   const maxCPUFloor = runtime.min_selectable_max_cpu_milli ?? limits.max_cpu_milli;
   const ranges = (runtime.memory_birth_ranges ?? [{ min_memory_mib, max_memory_mib }]).filter(
     (pair) =>
       (runtime.memory_scaling !== 'fixed' || min_memory_mib === max_memory_mib) &&
-      validSizing({ ...limits, ...pair }, limits, runtime.memory_slot_mib),
+      validSizing(
+        { ...limits, ...pair },
+        limits,
+        runtime.memory_slot_mib,
+        undefined,
+        false,
+        runtime.cpu_step_milli,
+      ),
   );
   const validFloor =
     Number.isSafeInteger(maxCPUFloor) &&
-    maxCPUFloor % 250 === 0 &&
+    step !== undefined &&
+    maxCPUFloor % step === 0 &&
     maxCPUFloor >= limits.min_cpu_milli &&
     maxCPUFloor <= limits.max_cpu_milli;
   return {
     ranges: validFloor ? ranges : [],
     maxCPUFloor,
+    ...(runtime.cpu_step_milli !== undefined ? { cpuStepMilli: runtime.cpu_step_milli } : {}),
     ...(runtime.fixed_cpu_only ? { fixedCPUOnly: true } : {}),
   };
 }

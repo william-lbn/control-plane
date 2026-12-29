@@ -4,6 +4,10 @@ import type { Endpoint, Operation } from '../../api';
 import { fmt, stateLabel, status, PageHeading } from '../../shared/ui';
 import { useEndpointSelection } from '../../shared/useEndpointSelection';
 import { newRequestKey } from '../../shared/requestKey';
+import { IdleFields, IdleImpact } from './IdleFields';
+import { idleSummary } from './idlePolicy';
+import { recoveryNotice } from './recoveryNotice';
+import { useIdleEdit } from './useIdleEdit';
 import { SizingFields } from './SizingFields';
 import { sizingSummary, validSizing } from './sizing';
 import { savedBounds, sameBounds } from './sizingEdit';
@@ -32,8 +36,6 @@ export function Compute({
   const endpoint = endpoints.find((e) => e.id === selected) || endpoints[0];
   const [boundsVersion, setBoundsVersion] = useState<string>();
   const sizingVersion = JSON.stringify([projectId, endpoint?.id, endpoint?.version]);
-  const [scaleToZero, setScaleToZero] = useState(false);
-  const [idleTimeout, setIdleTimeout] = useState<number>(NaN);
   const [busy, setBusy] = useState(false);
   const lifecycleController = useRef<AbortController | null>(null);
   const lifecycleRequests = useRef(new Map<string, ComputeLifecycleIntent>());
@@ -51,8 +53,6 @@ export function Compute({
   useEffect(() => {
     if (!endpoint) return;
     setBoundsVersion(sizingVersion);
-    setScaleToZero(endpoint.scale_to_zero || false);
-    setIdleTimeout(endpoint.idle_timeout_seconds ?? NaN);
   }, [sizingVersion]);
   const sizingPath = endpoint ? endpointPath(projectId, endpoint.id) + '/sizing' : '';
   const [sizingResult, setSizingResult] = useState<{
@@ -81,6 +81,14 @@ export function Compute({
   const sizing = current ? sizingResult?.result : undefined;
   const sizingError = current ? sizingResult?.error : undefined;
   const edit = useSizingEdit(projectId, endpoint, onChanged, setBusy);
+  const idle = useIdleEdit(
+    projectId,
+    endpoint,
+    busy || readOnly || !edit.ready || !!edit.pending || !!pendingLifecycle,
+    setBusy,
+    onChanged,
+  );
+  const recovery = recoveryNotice(idle.current, !!pendingLifecycle, readOnly);
   const bounds = edit.value;
   const next = savedBounds(bounds);
   const changed = !!(next && edit.baseline && !sameBounds(next, edit.baseline));
@@ -90,6 +98,7 @@ export function Compute({
     !edit.ready ||
     !!edit.pending ||
     !!pendingLifecycle ||
+    idle.pending ||
     endpoint?.state !== 'active';
   const canSaveSizing =
     changed &&
@@ -100,24 +109,17 @@ export function Compute({
       ? validSizing(next, sizing.bounds, sizing.memory_slot_mib, sizing.memory_targets_mib, true)
       : sizing?.kind === 'legacy');
   const [reset, setReset] = useState(0);
-  async function saveLifecycle() {
-    if (!endpoint || endpoint.state !== 'active') return;
-    setBusy(true);
-    try {
-      await api(endpointPath(projectId, endpoint.id) + '/lifecycle', {
-        method: 'PATCH',
-        headers: { 'If-Match': `"${endpoint.version}"` },
-        body: JSON.stringify({ scale_to_zero: scaleToZero, idle_timeout_seconds: idleTimeout }),
-      });
-      await onChanged();
-    } catch (e) {
-      showError(e);
-    } finally {
-      setBusy(false);
-    }
-  }
   async function changeLifecycle() {
-    if (!endpoint || !lifecycleAction || busy || readOnly || lifecycleController.current) return;
+    if (
+      !endpoint ||
+      !lifecycleAction ||
+      (lifecycleAction === 'resume' && recovery.blockNewResume) ||
+      busy ||
+      readOnly ||
+      idle.pending ||
+      lifecycleController.current
+    )
+      return;
     const controller = new AbortController();
     lifecycleController.current = controller;
     const target = endpointPath(projectId, endpoint.id);
@@ -398,49 +400,84 @@ export function Compute({
                 <span>最近观测</span>
                 <span>{fmt(endpoint.runtime.observed_at)}</span>
               </div>
-              <div className="lifecycle-panel">
-                <label className="create-check">
-                  <input
-                    type="checkbox"
-                    checked={scaleToZero}
-                    onChange={(e) => setScaleToZero(e.target.checked)}
+              {idle.current && idle.value && (
+                <div className="lifecycle-panel" role="group" aria-label="实例空闲策略">
+                  <p>
+                    <strong>空闲自动暂停</strong>
+                  </p>
+                  <p>
+                    已保存 · v{idle.current.version} · {idleSummary(idle.current)}
+                  </p>
+                  <IdleFields
+                    capability={idle.current.lifecycle_capability}
+                    value={idle.value}
+                    disabled={idle.disabled}
+                    onChange={idle.change}
                   />
-                  空闲自动缩到 0
-                </label>
-                <label>
-                  空闲秒数
-                  <input
-                    type="number"
-                    min={60}
-                    max={3600}
-                    step={30}
-                    value={Number.isFinite(idleTimeout) ? idleTimeout : ''}
-                    onChange={(e) => setIdleTimeout(Number(e.target.value))}
-                  />
-                </label>
-                <p>
-                  空闲暂停会停止计算并保留数据。再次连接时可能需要等待唤醒。负载下降时的缩容仍由上方资源边界控制。连接栅栏和多副本
-                  HA 尚未完成生产验收。
-                </p>
-                <button
-                  className="button"
-                  disabled={
-                    readOnly ||
-                    busy ||
-                    endpoint.state !== 'active' ||
-                    !!edit.pending ||
-                    !Number.isSafeInteger(idleTimeout) ||
-                    idleTimeout < 60 ||
-                    idleTimeout > 3600
-                  }
-                  onClick={saveLifecycle}
-                >
-                  保存生命周期策略
-                </button>
-                {lifecycleAction && (
+                  <IdleImpact />
+                  {recovery.text && <p role="status">{recovery.text}</p>}
+                  <p>本次只修改当前实例。实际暂停和唤醒请查看工作负载状态与连接记录。</p>
+                  {idle.message && <p role="status">{idle.message}</p>}
+                  {idle.pending ? (
+                    <button
+                      className="button"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void idle.submit(true)}
+                    >
+                      重新读取空闲策略
+                    </button>
+                  ) : (
+                    <>
+                      {idle.review ? (
+                        <>
+                          <p role="alert">
+                            配置版本已变化或原写入未确认。请对照已保存的设置重新确认草稿。
+                          </p>
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={busy || readOnly}
+                            onClick={() => idle.reset(true)}
+                          >
+                            保留输入并继续编辑
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          className="button"
+                          type="button"
+                          disabled={!idle.canSave}
+                          onClick={() => void idle.submit(false)}
+                        >
+                          保存生命周期策略
+                        </button>
+                      )}
+                      {idle.changed && (
+                        <button
+                          className="button"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => idle.reset(false)}
+                        >
+                          取消空闲设置
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {lifecycleAction && (
+                <div className="lifecycle-panel" role="group" aria-label="手动暂停与唤醒">
                   <button
                     className="button"
-                    disabled={readOnly || busy || !!edit.pending}
+                    disabled={
+                      readOnly ||
+                      busy ||
+                      !!edit.pending ||
+                      idle.pending ||
+                      (lifecycleAction === 'resume' && recovery.blockNewResume)
+                    }
                     onClick={changeLifecycle}
                   >
                     {pendingLifecycle
@@ -451,15 +488,17 @@ export function Compute({
                         ? '现在缩到 0'
                         : '唤醒 Compute'}
                   </button>
-                )}
-                {lifecycleAction === 'resume' && <p>唤醒后沿用此 Endpoint 的连接地址。</p>}
-                {pendingLifecycle?.operationId && (
-                  <p aria-live="polite">
-                    <code>{pendingLifecycle.operationId}</code>{' '}
-                    {observedLifecycle ? status(observedLifecycle.state) : '已受理'}
-                  </p>
-                )}
-              </div>
+                  {lifecycleAction === 'resume' && !recovery.blockNewResume && (
+                    <p>唤醒操作成功后，使用原连接地址重新连接。</p>
+                  )}
+                  {pendingLifecycle?.operationId && (
+                    <p aria-live="polite">
+                      <code>{pendingLifecycle.operationId}</code>{' '}
+                      {observedLifecycle ? status(observedLifecycle.state) : '已受理'}
+                    </p>
+                  )}
+                </div>
+              )}
             </section>
           </div>
           <section className="panel pad">
@@ -474,6 +513,7 @@ export function Compute({
                   readOnly ||
                   busy ||
                   !!edit.pending ||
+                  idle.pending ||
                   !['active', 'suspended', 'error'].includes(endpoint.state) ||
                   endpoint.workload_kind !== 'neonvm'
                 }

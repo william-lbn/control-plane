@@ -5,6 +5,7 @@ package control
 type dsgaSizingHint struct {
 	Reason              string              `json:"reason"`
 	Bounds              createBounds        `json:"bounds"`
+	CPUStepMilli        int                 `json:"cpu_step_milli,omitempty"`
 	MemorySlotMiB       uint64              `json:"memory_slot_mib"`
 	MinSelectableMaxCPU int                 `json:"min_selectable_max_cpu_milli"`
 	MemoryBirthRanges   *[]birthMemoryRange `json:"memory_birth_ranges,omitempty"`
@@ -39,8 +40,7 @@ func (row dsgaProjectPolicy) reserveComputeSelection(b createBounds) (dsgaCreati
 	h := dsgaSizingHint{Bounds: row.Bounds, MemorySlotMiB: row.Creation.MemorySlotBytes >> 20,
 		MinSelectableMaxCPU: row.minSelectableMaxCPU()}
 	switch {
-	case b.MinCPU < row.Bounds.MinCPU || b.MaxCPU > row.Bounds.MaxCPU || b.MinCPU > b.MaxCPU ||
-		b.MinCPU%250 != 0 || b.MaxCPU%250 != 0 || b.MaxCPU < h.MinSelectableMaxCPU ||
+	case !row.containsCPU(b.MinCPU, b.MaxCPU) || b.MaxCPU < h.MinSelectableMaxCPU ||
 		(row.selectableCompact() && b.MinCPU != b.MaxCPU):
 		h.Reason = "cpu_bounds"
 	case !row.containsCompute(b):

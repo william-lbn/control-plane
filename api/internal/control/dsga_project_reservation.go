@@ -39,6 +39,7 @@ type dsgaProjectDescription struct {
 }
 
 type dsgaCreationDraft struct {
+	Lifecycle        *computeLifecycle             `json:"lifecycle,omitempty"`
 	ProtocolVersion  uint32                        `json:"protocol_version"`
 	ResourceName     string                        `json:"resource_name"`
 	DefaultBranch    string                        `json:"default_branch"`
@@ -187,11 +188,11 @@ func readDSGAReservation(ctx context.Context, tx pgx.Tx, actor, keyDigest string
 	}
 	switch r.BaseAction {
 	case "create_project":
-		if r.Draft.CredentialSource != nil || r.Draft.Plan.RetainCatalog {
+		if r.Draft.Lifecycle != nil || r.Draft.CredentialSource != nil || r.Draft.Plan.RetainCatalog {
 			return r, errDSGACreationPlan
 		}
 	case "create_endpoint":
-		if !r.Draft.Plan.RetainCatalog || !r.Draft.CredentialSource.valid(r.Draft.Payload.EndpointID) {
+		if (r.Draft.Lifecycle != nil && !r.Draft.Lifecycle.valid()) || !r.Draft.Plan.RetainCatalog || !r.Draft.CredentialSource.valid(r.Draft.Payload.EndpointID) {
 			return r, errDSGACreationPlan
 		}
 	default:

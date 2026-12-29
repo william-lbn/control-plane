@@ -20,28 +20,43 @@ var (
 const maxComputeRevision int64 = 1<<53 - 1
 
 type projectComputeDefaults struct {
-	ProjectID       string       `json:"project_id"`
-	PostgresVersion uint32       `json:"postgres_version"`
-	RegionID        string       `json:"region_id"`
-	FlavorID        string       `json:"flavor_id"`
-	Autoscaling     createBounds `json:"autoscaling"`
-	Revision        int64        `json:"revision"`
-	CatalogVersion  string       `json:"catalog_version"`
-	Inherited       bool         `json:"inherited"`
-	Stale           bool         `json:"stale"`
+	ProjectID           string              `json:"project_id"`
+	PostgresVersion     uint32              `json:"postgres_version"`
+	RegionID            string              `json:"region_id"`
+	FlavorID            string              `json:"flavor_id"`
+	Autoscaling         createBounds        `json:"autoscaling"`
+	Revision            int64               `json:"revision"`
+	CatalogVersion      string              `json:"catalog_version"`
+	Inherited           bool                `json:"inherited"`
+	Stale               bool                `json:"stale"`
+	Lifecycle           computeLifecycle    `json:"lifecycle"`
+	LifecycleInherited  bool                `json:"lifecycle_inherited"`
+	LifecycleCapability lifecycleCapability `json:"lifecycle_capability"`
 }
 
 type projectComputePatch struct {
-	Revision       *int64        `json:"revision"`
-	CatalogVersion string        `json:"catalog_version"`
-	Inherited      bool          `json:"inherited,omitempty"`
-	FlavorID       *string       `json:"flavor_id,omitempty"`
-	Autoscaling    *createBounds `json:"autoscaling,omitempty"`
+	Revision           *int64           `json:"revision"`
+	CatalogVersion     string           `json:"catalog_version"`
+	Inherited          bool             `json:"inherited,omitempty"`
+	FlavorID           *string          `json:"flavor_id,omitempty"`
+	Autoscaling        *createBounds    `json:"autoscaling,omitempty"`
+	Lifecycle          computeLifecycle `json:"lifecycle,omitzero"`
+	LifecycleInherited bool             `json:"lifecycle_inherited,omitempty"`
+}
+
+func (p projectComputePatch) hasSizing() bool {
+	return p.Inherited || p.FlavorID != nil || p.Autoscaling != nil
 }
 
 func (p projectComputePatch) valid() bool {
 	if p.Revision == nil || *p.Revision < 0 || *p.Revision >= maxComputeRevision || !computeCatalogToken.MatchString(p.CatalogVersion) {
 		return false
+	}
+	if p.Lifecycle != (computeLifecycle{}) && (p.LifecycleInherited || !p.Lifecycle.valid()) {
+		return false
+	}
+	if !p.hasSizing() {
+		return p.LifecycleInherited || p.Lifecycle.valid()
 	}
 	if p.Inherited {
 		return p.FlavorID == nil && p.Autoscaling == nil
@@ -103,6 +118,17 @@ func (d projectComputeDefaults) apply(c projectComputeCatalog, p projectComputeP
 		return d, errComputeDefaultsChanged
 	}
 	d.Revision++
+	switch {
+	case p.LifecycleInherited:
+		d.Lifecycle, d.LifecycleInherited = defaultComputeLifecycle(), true
+	case p.Lifecycle != (computeLifecycle{}):
+		d.Lifecycle, d.LifecycleInherited = p.Lifecycle, false
+	}
+	// A lifecycle-only save must not revalidate or relabel a stale flavor
+	// with the current catalog token. It can still disable an unavailable policy.
+	if !p.hasSizing() {
+		return d, nil
+	}
 	d.Inherited = p.Inherited
 	d.Stale = false
 	d.FlavorID, d.CatalogVersion, d.Autoscaling = "", "", createBounds{}
@@ -127,6 +153,17 @@ func (d projectComputeDefaults) endpoint(c projectComputeCatalog, body endpointC
 		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, err
 	}
 	explicit := body.FlavorID != "" || body.Autoscaling != nil
+	if body.Lifecycle != (computeLifecycle{}) && (!body.Lifecycle.valid() || body.CatalogVersion == "") {
+		return reject(errComputeDefaultsInvalid)
+	}
+	if rev := body.LifecycleRevision; rev != nil {
+		if !explicit || body.Lifecycle != (computeLifecycle{}) || body.CatalogVersion == "" || *rev < 0 || *rev > maxComputeRevision {
+			return reject(errComputeDefaultsInvalid)
+		}
+		if *rev != d.Revision {
+			return reject(errComputeDefaultsChanged)
+		}
+	}
 	// Legacy clients send neither guard. A versioned inheritance request
 	// must protect both the catalog and the project selection it previewed.
 	if body.CatalogVersion != "" && (!computeCatalogToken.MatchString(body.CatalogVersion) || (!explicit && body.ComputeDefaultsRevision == nil)) {
@@ -165,11 +202,12 @@ func readProjectComputeDefaults(ctx context.Context, db connectionDefaultReader,
 	b := &d.Autoscaling
 	err := db.QueryRow(ctx, `SELECT p.postgres_version,p.region_id,COALESCE(d.revision,0),
  COALESCE(d.catalog_version,''),COALESCE(d.flavor_id,''),COALESCE(d.min_cpu_milli,0),
- COALESCE(d.max_cpu_milli,0),COALESCE(d.min_memory_mib,0),COALESCE(d.max_memory_mib,0)
+ COALESCE(d.max_cpu_milli,0),COALESCE(d.min_memory_mib,0),COALESCE(d.max_memory_mib,0),
+ d.scale_to_zero IS NULL,COALESCE(d.scale_to_zero,false),COALESCE(d.idle_timeout_seconds,$2::integer)
  FROM projects p LEFT JOIN project_compute_defaults d ON d.project_id=p.id
  WHERE p.id=$1 AND p.state='ready' AND p.source='managed' AND p.deleted_at IS NULL
- AND EXISTS(SELECT 1 FROM operations WHERE project_id=p.id AND action='create_project_dsga_v1')`, project).
-		Scan(&d.PostgresVersion, &d.RegionID, &d.Revision, &d.CatalogVersion, &d.FlavorID, &b.MinCPU, &b.MaxCPU, &b.MinMem, &b.MaxMem)
+ AND EXISTS(SELECT 1 FROM operations WHERE project_id=p.id AND action='create_project_dsga_v1')`, project, defaultIdleSeconds).
+		Scan(&d.PostgresVersion, &d.RegionID, &d.Revision, &d.CatalogVersion, &d.FlavorID, &b.MinCPU, &b.MaxCPU, &b.MinMem, &b.MaxMem, &d.LifecycleInherited, &d.Lifecycle.ScaleToZero, &d.Lifecycle.IdleTimeoutSeconds)
 	d.Inherited = d.CatalogVersion == ""
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errDSGARuntimeUnavailable
@@ -177,19 +215,33 @@ func readProjectComputeDefaults(ctx context.Context, db connectionDefaultReader,
 	return d, err
 }
 
-func (s *server) resolveEndpointCompute(ctx context.Context, tx pgx.Tx, project string, version uint32, region string, body endpointCreateRequest) (dsgaProjectPolicy, createBounds, dsgaCreationPolicy, error) {
+func (s *server) resolveEndpointCompute(ctx context.Context, tx pgx.Tx, project string, version uint32, region string, body endpointCreateRequest) (dsgaProjectPolicy, createBounds, dsgaCreationPolicy, computeLifecycle, error) {
 	d, err := readProjectComputeDefaults(ctx, tx, project)
 	if err != nil {
-		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, err
+		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, computeLifecycle{}, err
 	}
 	if version != d.PostgresVersion || region != d.RegionID {
-		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, errDSGARuntimeUnavailable
+		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, computeLifecycle{}, errDSGARuntimeUnavailable
 	}
 	rows, err := readDSGARuntimePolicies(s.kube.namespace)
 	if err != nil {
-		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, errDSGARuntimeUnavailable
+		return dsgaProjectPolicy{}, createBounds{}, dsgaCreationPolicy{}, computeLifecycle{}, errDSGARuntimeUnavailable
 	}
-	return d.endpoint(d.catalog(rows), body)
+	policy, bounds, creation, err := d.endpoint(d.catalog(rows), body)
+	if err != nil {
+		return policy, bounds, creation, computeLifecycle{}, err
+	}
+	idle := d.Lifecycle
+	if body.Lifecycle != (computeLifecycle{}) {
+		idle = body.Lifecycle
+	}
+	if !idle.valid() {
+		return policy, bounds, creation, computeLifecycle{}, errLifecycleInvalid
+	}
+	if idle.ScaleToZero && !s.birthIdleCapability(creation).Enabled {
+		return policy, bounds, creation, computeLifecycle{}, errLifecycleUnavailable
+	}
+	return policy, bounds, creation, idle, nil
 }
 
 func (s *server) projectComputeDefaults(w http.ResponseWriter, r *http.Request) {
@@ -215,7 +267,7 @@ func (s *server) projectComputeDefaults(w http.ResponseWriter, r *http.Request) 
 			var rows []dsgaProjectPolicy
 			rows, err = readDSGARuntimePolicies(s.kube.namespace)
 			if err == nil {
-				result, err = d.view(d.catalog(rows))
+				result, err = s.defaultsView(d, d.catalog(rows))
 			}
 		}
 	}
@@ -223,7 +275,7 @@ func (s *server) projectComputeDefaults(w http.ResponseWriter, r *http.Request) 
 		switch {
 		case errors.Is(err, errDSGACreationAuthority):
 			fail(w, r, 403, "forbidden", "Current project administrator permission is required")
-		case errors.Is(err, errComputeDefaultsInvalid), errors.Is(err, errComputeDefaultsChanged),
+		case errors.Is(err, errLifecycleUnavailable), errors.Is(err, errLifecycleInvalid), errors.Is(err, errComputeDefaultsInvalid), errors.Is(err, errComputeDefaultsChanged),
 			errors.Is(err, errDSGARuntimeUnavailable), errors.Is(err, errDSGAProjectBounds):
 			s.dsgaCreationFailure(w, r, err)
 		default:
@@ -267,14 +319,20 @@ func (s *server) saveProjectComputeDefaults(r *http.Request, p projectComputePat
 	if err != nil {
 		return empty, err
 	}
+	var scale, seconds any
+	if !next.LifecycleInherited {
+		scale, seconds = next.Lifecycle.ScaleToZero, next.Lifecycle.IdleTimeoutSeconds
+	}
 	b := next.Autoscaling
 	tag, err := tx.Exec(ctx, `INSERT INTO project_compute_defaults(project_id,revision,catalog_version,flavor_id,
- min_cpu_milli,max_cpu_milli,min_memory_mib,max_memory_mib) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+ min_cpu_milli,max_cpu_milli,min_memory_mib,max_memory_mib,scale_to_zero,idle_timeout_seconds)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
  ON CONFLICT(project_id) DO UPDATE SET revision=EXCLUDED.revision,catalog_version=EXCLUDED.catalog_version,
  flavor_id=EXCLUDED.flavor_id,min_cpu_milli=EXCLUDED.min_cpu_milli,max_cpu_milli=EXCLUDED.max_cpu_milli,
- min_memory_mib=EXCLUDED.min_memory_mib,max_memory_mib=EXCLUDED.max_memory_mib
+ min_memory_mib=EXCLUDED.min_memory_mib,max_memory_mib=EXCLUDED.max_memory_mib,
+ scale_to_zero=EXCLUDED.scale_to_zero,idle_timeout_seconds=EXCLUDED.idle_timeout_seconds
  WHERE project_compute_defaults.revision=EXCLUDED.revision-1`,
-		project, next.Revision, next.CatalogVersion, next.FlavorID, b.MinCPU, b.MaxCPU, b.MinMem, b.MaxMem)
+		project, next.Revision, next.CatalogVersion, next.FlavorID, b.MinCPU, b.MaxCPU, b.MinMem, b.MaxMem, scale, seconds)
 	if err != nil {
 		return empty, err
 	}
@@ -288,9 +346,12 @@ func (s *server) saveProjectComputeDefaults(r *http.Request, p projectComputePat
 	if stored != next {
 		return empty, errComputeDefaultsChanged
 	}
-	result, err := stored.view(catalog)
+	result, err := s.defaultsView(stored, catalog)
 	if err != nil {
 		return empty, err
+	}
+	if p.Lifecycle.ScaleToZero && !result.LifecycleCapability.Enabled {
+		return empty, errLifecycleUnavailable
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO audit_events(actor_id,action,resource_type,resource_id,outcome,request_id)
  VALUES($1,'update_compute_defaults','project',$2,'succeeded',$3)`, u.ID, project, requestID(r)); err != nil {

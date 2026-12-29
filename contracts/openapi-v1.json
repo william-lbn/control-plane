@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Neon Self-hosted Control API",
-    "version": "0.94.0",
+    "version": "0.96.0",
     "description": "Implemented self-hosted control API. M2 creation is enabled only when capability discovery reports its driver ready; unsupported SaaS Backend services remain disabled."
   },
   "servers": [
@@ -139,6 +139,18 @@
           "maxLength": 63
         }
       },
+      "computeSizingHint": {
+        "name": "X-Neon-Compute-Sizing",
+        "in": "header",
+        "required": false,
+        "description": "Send this value once to receive cpu_step_milli in a managed sizing correction. Omit it to retain the original 422 response. This preference has no effect on admission, defaults or retries.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "cpu-step-milli"
+          ]
+        }
+      },
       "resourceVersion": {
         "name": "If-Match",
         "in": "header",
@@ -181,6 +193,9 @@
               },
               "bounds": {
                 "$ref": "#/components/schemas/PostgresRuntime/properties/bounds"
+              },
+              "cpu_step_milli": {
+                "$ref": "#/components/schemas/PostgresRuntime/properties/cpu_step_milli"
               },
               "memory_slot_mib": {
                 "$ref": "#/components/schemas/PostgresRuntime/properties/memory_slot_mib"
@@ -506,16 +521,25 @@
             "readOnly": true,
             "additionalProperties": false,
             "description": "Original Compute Owner's durable protection for new SQL connections. Available for observed managed VMs. A successful end-to-end SQL connection is measured separately by the service probe.",
-            "required": ["state"],
+            "required": [
+              "state"
+            ],
             "properties": {
               "state": {
                 "type": "string",
-                "enum": ["blocked", "no_recorded_closure", "unknown"],
+                "enum": [
+                  "blocked",
+                  "no_recorded_closure",
+                  "unknown"
+                ],
                 "description": "blocked indicates protected admission. no_recorded_closure means the verified original journal has no pending closure. unknown means its current binding or journal could not be verified."
               },
               "reason": {
                 "type": "string",
-                "enum": ["idle_source_unconfirmed", "owner_protection"],
+                "enum": [
+                  "idle_source_unconfirmed",
+                  "owner_protection"
+                ],
                 "description": "Public reason when the Owner protects admission."
               }
             }
@@ -543,6 +567,9 @@
           },
           "connection_defaults": {
             "$ref": "#/components/schemas/ConnectionDefaults"
+          },
+          "lifecycle_capability": {
+            "$ref": "#/components/schemas/LifecycleCapability"
           }
         }
       },
@@ -1051,7 +1078,10 @@
           "revision",
           "catalog_version",
           "inherited",
-          "stale"
+          "stale",
+          "lifecycle_capability",
+          "lifecycle",
+          "lifecycle_inherited"
         ],
         "additionalProperties": false,
         "properties": {
@@ -1085,11 +1115,21 @@
           },
           "inherited": {
             "type": "boolean",
-            "description": "True when future computes follow the release default."
+            "description": "Whether future computes inherit release sizing."
           },
           "stale": {
             "type": "boolean",
-            "description": "The saved selection is shown unchanged but cannot be inherited. Reconfirm, reset or explicitly override it."
+            "description": "The saved sizing cannot be inherited. An idle-only edit preserves this state. Check lifecycle_capability separately."
+          },
+          "lifecycle_capability": {
+            "$ref": "#/components/schemas/LifecycleCapability"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/LifecyclePolicy"
+          },
+          "lifecycle_inherited": {
+            "type": "boolean",
+            "description": "Whether future computes inherit the release idle policy."
           }
         }
       },
@@ -1122,31 +1162,109 @@
           },
           "autoscaling": {
             "$ref": "#/components/schemas/ProjectComputeBounds"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/LifecyclePolicy"
+          },
+          "lifecycle_inherited": {
+            "type": "boolean",
+            "description": "Set true to restore the release idle policy. Omit both idle fields to preserve the current setting."
           }
         },
-        "oneOf": [
+        "description": "Specify at least one group. Sizing and lifecycle can each be replaced or reset independently. A successful save advances revision once.",
+        "allOf": [
           {
-            "required": [
-              "flavor_id",
-              "autoscaling"
-            ],
-            "properties": {
-              "inherited": {
-                "const": false
+            "oneOf": [
+              {
+                "required": [
+                  "flavor_id",
+                  "autoscaling"
+                ],
+                "properties": {
+                  "inherited": {
+                    "const": false
+                  }
+                }
+              },
+              {
+                "required": [
+                  "inherited"
+                ],
+                "properties": {
+                  "inherited": {
+                    "const": true
+                  },
+                  "flavor_id": false,
+                  "autoscaling": false
+                }
+              },
+              {
+                "properties": {
+                  "inherited": {
+                    "const": false
+                  },
+                  "flavor_id": false,
+                  "autoscaling": false
+                }
               }
-            }
+            ]
           },
           {
-            "required": [
-              "inherited"
-            ],
-            "properties": {
-              "inherited": {
-                "const": true
+            "oneOf": [
+              {
+                "properties": {
+                  "lifecycle_inherited": {
+                    "const": false
+                  }
+                }
               },
-              "flavor_id": false,
-              "autoscaling": false
-            }
+              {
+                "required": [
+                  "lifecycle_inherited"
+                ],
+                "properties": {
+                  "lifecycle_inherited": {
+                    "const": true
+                  },
+                  "lifecycle": false
+                }
+              }
+            ]
+          },
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "flavor_id",
+                  "autoscaling"
+                ]
+              },
+              {
+                "required": [
+                  "inherited"
+                ],
+                "properties": {
+                  "inherited": {
+                    "const": true
+                  }
+                }
+              },
+              {
+                "required": [
+                  "lifecycle"
+                ]
+              },
+              {
+                "required": [
+                  "lifecycle_inherited"
+                ],
+                "properties": {
+                  "lifecycle_inherited": {
+                    "const": true
+                  }
+                }
+              }
+            ]
           }
         ]
       },
@@ -1201,9 +1319,18 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "Token for the current validated catalog in this PostgreSQL major and region. Match GET compute-defaults with the corresponding capability before previewing a selection."
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/LifecyclePolicy"
+          },
+          "lifecycle_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Send the previewed project revision when overriding sizing but inheriting idle policy. Omit for full overrides or inherited sizing."
           }
         },
-        "description": "Type defaults to read_write. A retained writer needs the existing branch password. A read_only replica omits password. For DSGA, omitting flavor_id and autoscaling inherits project settings, including the first compute on a new storage branch. Explicit choices bypass saved defaults. PG16 does not accept DSGA fields.",
+        "description": "Type defaults to read_write. A retained writer needs the existing branch password. A read_only replica omits password. DSGA resolves sizing and idle policy separately for every new endpoint, including a first compute on a storage branch. Omit a group to inherit project settings. For inherited sizing send compute_defaults_revision. Supply catalog_version for all new preview fields. Explicit lifecycle is a complete override. Older clients can omit all preview fields. PG16 does not accept these DSGA fields.",
         "dependentSchemas": {
           "catalog_version": {
             "anyOf": [
@@ -1232,6 +1359,32 @@
               "flavor_id": false,
               "autoscaling": false
             }
+          },
+          "lifecycle": {
+            "required": [
+              "catalog_version"
+            ]
+          },
+          "lifecycle_revision": {
+            "required": [
+              "catalog_version"
+            ],
+            "properties": {
+              "compute_defaults_revision": false,
+              "lifecycle": false
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "flavor_id"
+                ]
+              },
+              {
+                "required": [
+                  "autoscaling"
+                ]
+              }
+            ]
           }
         }
       },
@@ -1267,7 +1420,81 @@
             "maximum": 3600
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Complete opt-in policy with an exact whole number of idle seconds. Keep the timeout when disabling. Accepted values follow the published range and step."
+      },
+      "LifecycleCapability": {
+        "type": "object",
+        "description": "Policy configuration limits plus a read-only preview of the resume path. Neither field confirms idleness, suspension, resume or SQL readiness. Respect caller permissions independently. Read published limits on each refresh.",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "can_disable",
+          "reason",
+          "min_idle_timeout_seconds",
+          "max_idle_timeout_seconds",
+          "step_seconds",
+          "default_idle_timeout_seconds",
+          "default_scale_to_zero",
+          "resume_mode"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "An authorized caller may request automatic suspension for this compute."
+          },
+          "can_disable": {
+            "type": "boolean",
+            "description": "An authorized caller may explicitly turn this policy off."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "available",
+              "creation_disabled",
+              "dsga_resume_disabled",
+              "dsga_auto_suspend_disabled",
+              "dsga_supply_required",
+              "runtime_unavailable",
+              "legacy_auto_suspend_disabled",
+              "endpoint_not_active",
+              "suspension_pending",
+              "metadata_unavailable"
+            ]
+          },
+          "min_idle_timeout_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 3600
+          },
+          "max_idle_timeout_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 3600
+          },
+          "step_seconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "default_idle_timeout_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 3600
+          },
+          "default_scale_to_zero": {
+            "type": "boolean"
+          },
+          "resume_mode": {
+            "type": "string",
+            "readOnly": true,
+            "enum": [
+              "explicit",
+              "unavailable",
+              "unverified"
+            ],
+            "description": "For an existing managed endpoint, explicit indicates a current project writer with a compatible retained release and matching generation evidence. An active endpoint only previews the future path. Only a suspended endpoint with a settled predecessor can offer POST /resume. Unavailable means a required check failed. Unverified covers legacy VMs, project or runtime defaults and unknown metadata. No value guarantees automatic wake on SQL connection."
+          }
+        }
       },
       "Organization": {
         "type": "object",
@@ -10935,7 +11162,8 @@
           "create_enabled",
           "memory_scaling",
           "bounds",
-          "memory_slot_mib"
+          "memory_slot_mib",
+          "lifecycle_capability"
         ],
         "properties": {
           "postgres_version": {
@@ -10997,6 +11225,11 @@
             "$ref": "#/components/schemas/PostgresRuntime/properties/bounds",
             "description": "Initial CPU and memory ranges for new resources when autoscaling is omitted. The bounds field describes the allowed envelope. Explicit selections must satisfy the published memory pairs and maximum CPU floor. When omitted, the catalog uses bounds as the initial ranges."
           },
+          "cpu_step_milli": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Granularity in millicores for both CPU inputs on this managed runtime. Select multiples from zero within bounds, subject to min_selectable_max_cpu_milli, fixed_cpu_only and qualified memory pairs. The step alone confers no capacity or permission to edit a retained endpoint. Older catalogs and legacy paired VM profiles can omit this field."
+          },
           "memory_slot_mib": {
             "type": "integer",
             "minimum": 1
@@ -11008,10 +11241,19 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["min_memory_mib", "max_memory_mib"],
+              "required": [
+                "min_memory_mib",
+                "max_memory_mib"
+              ],
               "properties": {
-                "min_memory_mib": {"type": "integer", "minimum": 1},
-                "max_memory_mib": {"type": "integer", "minimum": 1}
+                "min_memory_mib": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "max_memory_mib": {
+                  "type": "integer",
+                  "minimum": 1
+                }
               }
             }
           },
@@ -11030,6 +11272,9 @@
           "default_flavor": {
             "type": "boolean",
             "description": "True when omitted flavor IDs resolve to this entry."
+          },
+          "lifecycle_capability": {
+            "$ref": "#/components/schemas/LifecycleCapability"
           }
         }
       },
@@ -11427,6 +11672,9 @@
           },
           {
             "$ref": "#/components/parameters/idempotency"
+          },
+          {
+            "$ref": "#/components/parameters/computeSizingHint"
           },
           {
             "$ref": "#/components/parameters/csrf"
@@ -12055,6 +12303,9 @@
           },
           {
             "$ref": "#/components/parameters/idempotency"
+          },
+          {
+            "$ref": "#/components/parameters/computeSizingHint"
           },
           {
             "$ref": "#/components/parameters/csrf"
@@ -12805,7 +13056,7 @@
           "Compute"
         ],
         "summary": "Set opt-in idle scale-to-zero policy",
-        "description": "Requires If-Match endpoint version. The idle controller only runs when explicitly enabled in the deployment.",
+        "description": "Project editor or higher. Supply the current endpoint version as a quoted If-Match value. The active NeonVM must permit this edit. A pending suspension prevents writes. Successful updates return this transaction’s Endpoint with a new version. A policy change alone does not suspend the VM.",
         "parameters": [
           {
             "$ref": "#/components/parameters/project"
@@ -12855,6 +13106,27 @@
             }
           },
           "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
             "$ref": "#/components/responses/Error"
           }
         },
@@ -12910,7 +13182,7 @@
         "operationId": "resumeEndpoint",
         "tags": ["Compute"],
         "summary": "Resume a suspended DSGA Compute",
-        "description": "Queues a new physical generation on the same endpoint, timeline and application credentials. Resending the same version and idempotency key returns the original operation. Check the operation result before reconnecting to the same SQL endpoint.",
+        "description": "Queues a new physical generation on the same endpoint, timeline and application credentials. Resending the same version and idempotency key returns the original operation. Check the operation result before reconnecting to the same SQL endpoint. For DSGA, preview lifecycle_capability.resume_mode on the endpoint. Offer the explicit action only when the value is explicit and the endpoint is suspended. The server rechecks current write access, quoted endpoint version and source generation at admission.",
         "parameters": [
           {"$ref": "#/components/parameters/project"},
           {"$ref": "#/components/parameters/endpoint"},
@@ -40891,7 +41163,7 @@
         "tags": [
           "Compute"
         ],
-        "summary": "Read sizing defaults for new computes",
+        "summary": "Read sizing and idle defaults for future computes",
         "description": "Project viewer or higher. Reads a ready managed DSGA project without allocating compute or waking a branch. A missing setting follows the release at revision zero.",
         "security": [
           {
@@ -40940,7 +41212,7 @@
           "Compute"
         ],
         "summary": "Save or reset defaults for future computes",
-        "description": "Project admin. Use the revision and catalog_version returned by GET. A stale version returns 409. Send inherited=true alone with both versions to reset. Existing instances, reservations and idle policies are unchanged.",
+        "description": "Project admin. Send current revision and catalog_version. Change one or both groups. Use inherited=true to reset sizing and lifecycle_inherited=true to reset idle policy. A stale guard or unavailable automatic suspension returns 409. Existing instances and frozen requests are unchanged.",
         "security": [
           {
             "sessionCookie": []

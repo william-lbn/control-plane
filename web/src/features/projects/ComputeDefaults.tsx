@@ -1,15 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, route } from '../../api';
-import type { Capabilities, Project, PostgresRuntime } from '../../api';
+import type { Capabilities, Project, PostgresRuntime, IdlePolicy } from '../../api';
 import {
   getProjectComputeDefaults,
   resolveProjectDefault,
   sameSelection,
   saveProjectComputeDefaults,
+  saveProjectIdle,
   selectableDefaults,
 } from '../../api/projectDefaults';
 import type { ProjectComputeDefaults, DefaultSelection } from '../../api/projectDefaults';
 import { PageHeading, Empty } from '../../shared/ui';
+import { IdleFields, IdleImpact } from '../compute/IdleFields';
+import {
+  canEditIdle,
+  idleDefault,
+  idleIssue,
+  idleLimits,
+  idleReason,
+  idleSummary,
+  sameIdle,
+} from '../compute/idlePolicy';
 import { SizingFields } from '../compute/SizingFields';
 import {
   birthChoices,
@@ -37,6 +48,10 @@ export function ComputeDefaults({ project }: { project: Project }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [idleDraft, setIdleDraft] = useState<IdlePolicy>();
+  const [confirmIdleReset, setConfirmIdleReset] = useState(false);
+  const [idleNotice, setIdleNotice] = useState('');
+  const keepDrafts = useRef(false);
   const inFlight = useRef(false);
   useEffect(() => {
     if (!allowed) return;
@@ -46,6 +61,8 @@ export function ComputeDefaults({ project }: { project: Project }) {
     setError('');
     setNotice('');
     setConfirmReset(false);
+    setConfirmIdleReset(false);
+    setIdleNotice('');
     Promise.all([
       getProjectComputeDefaults(id, signal),
       api<Capabilities>('/api/v1/capabilities', { signal, cache: 'no-store' }),
@@ -57,11 +74,17 @@ export function ComputeDefaults({ project }: { project: Project }) {
         const options = selectableDefaults(current, publishedComputeChoices(caps, current));
         const match = resolveProjectDefault(current, options);
         setSnapshot({ current, options });
-        setDraft(
-          match ? { flavor_id: current.flavor_id, autoscaling: current.autoscaling } : undefined,
-        );
-        if (!options.length || (!match && !current.stale))
-          setError('当前规格目录与项目默认值未对齐。请重新读取，系统不会自动换档。');
+        const selection = match
+          ? { flavor_id: current.flavor_id, autoscaling: current.autoscaling }
+          : undefined;
+        if (keepDrafts.current) {
+          setDraft((previous) => previous ?? selection);
+          setNotice('已重新读取。请对照已保存的设置核对草稿。');
+        } else {
+          setDraft(selection);
+          setIdleDraft(undefined);
+        }
+        keepDrafts.current = false;
       })
       .catch(() => {
         if (!signal.aborted)
@@ -84,7 +107,24 @@ export function ComputeDefaults({ project }: { project: Project }) {
   const options = snapshot?.options ?? [];
   const active = options.find((item) => item.flavor_id === draft?.flavor_id);
   const busy = loading || saving;
-  const blocked = busy || !!error || !canEdit;
+  const sizingUnavailable =
+    !!current && (!options.length || (!current.stale && !resolveProjectDefault(current, options)));
+  const blocked = busy || !!error || !canEdit || confirmIdleReset || sizingUnavailable;
+  const idleCap = current?.lifecycle_capability;
+  const idleDefaultValue = idleDefault(idleCap);
+  const idleValue = idleDraft ?? current?.lifecycle;
+  const idleBlocked =
+    busy ||
+    !!error ||
+    !canEdit ||
+    confirmReset ||
+    !current?.lifecycle ||
+    typeof current.lifecycle_inherited !== 'boolean' ||
+    !canEditIdle(idleCap);
+  const canSaveIdle =
+    !!idleValue &&
+    !idleIssue(idleValue, idleCap) &&
+    (!!current?.lifecycle_inherited || !sameIdle(current?.lifecycle, idleValue));
   const valid = !!draft && !!active && validBirthSizing(draft.autoscaling, active);
   const canSave =
     current &&
@@ -113,6 +153,7 @@ export function ComputeDefaults({ project }: { project: Project }) {
     inFlight.current = true;
     setSaving(true);
     setNotice('');
+    setIdleNotice('');
     try {
       const result = await saveProjectComputeDefaults(current, selection);
       if (!resolveProjectDefault(result, options)) throw new Error('catalog changed');
@@ -137,6 +178,44 @@ export function ComputeDefaults({ project }: { project: Project }) {
       inFlight.current = false;
       setSaving(false);
     }
+  }
+  async function saveIdle(selection: IdlePolicy | null) {
+    if (
+      !current ||
+      idleBlocked ||
+      inFlight.current ||
+      (selection
+        ? !canSaveIdle || confirmIdleReset
+        : !confirmIdleReset || current.lifecycle_inherited)
+    )
+      return;
+    inFlight.current = true;
+    setSaving(true);
+    setNotice('');
+    setIdleNotice('');
+    try {
+      const result = await saveProjectIdle(current, selection);
+      setSnapshot({ current: result, options });
+      setIdleDraft(undefined);
+      setConfirmIdleReset(false);
+      setIdleNotice('已保存并回读空闲策略。现有实例和默认计算资源保持不变。');
+    } catch (reason) {
+      setError(
+        reason instanceof ApiError && reason.status === 403
+          ? '只有项目管理员可以修改空闲策略。'
+          : reason instanceof ApiError && [409, 412].includes(reason.status)
+            ? '项目版本或空闲设置能力已变化。请重新读取后核对草稿。'
+            : '尚未确认空闲策略写入结果。请先重新读取项目设置。',
+      );
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+  function refresh(keep: boolean) {
+    if (keep && current && draft && sameSelection(current, draft)) setDraft(undefined);
+    keepDrafts.current = keep;
+    setReload((n) => n + 1);
   }
   return (
     <>
@@ -179,14 +258,14 @@ export function ComputeDefaults({ project }: { project: Project }) {
                   <label>
                     默认资源预设
                     <select
-                      value={draft?.flavor_id ?? ''}
+                      value={active?.flavor_id ?? ''}
                       disabled={blocked || confirmReset}
                       onChange={(e) => {
                         const choice = options.find((r) => r.flavor_id === e.currentTarget.value);
                         if (choice) select(choice);
                       }}
                     >
-                      {!draft && (
+                      {!active && (
                         <option value="" disabled>
                           选择可用预设
                         </option>
@@ -199,6 +278,9 @@ export function ComputeDefaults({ project }: { project: Project }) {
                     </select>
                   </label>
                 </div>
+                {!active && draft && (
+                  <p role="alert">原规格已不可用，已保留输入。请选择可用规格。</p>
+                )}
                 {active && draft && (
                   <SizingFields
                     key={JSON.stringify([active.flavor_id, current.revision, reload])}
@@ -277,23 +359,128 @@ export function ComputeDefaults({ project }: { project: Project }) {
             )}
           </>
         )}
-        {error && (
+        {(error || sizingUnavailable) && (
           <div>
             <p role="alert" className="form-error">
-              {error}
+              {error || '当前规格目录与项目默认值未对齐。请重新读取，系统不会自动换档。'}
             </p>
-            <button
-              type="button"
-              className="button"
-              disabled={busy}
-              onClick={() => setReload((n) => n + 1)}
-            >
-              {draft ? '放弃草稿并重新读取' : '重新读取'}
+            <button type="button" className="button" disabled={busy} onClick={() => refresh(false)}>
+              {draft || idleDraft ? '放弃草稿并重新读取' : '重新读取'}
             </button>
+            {(draft || idleDraft) && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => refresh(true)}
+              >
+                保留草稿并重新读取
+              </button>
+            )}
           </div>
         )}
         {notice && <p role="status">{notice}</p>}
       </section>
+      {current && (
+        <section className="panel pad" aria-labelledby="project-idle-heading" aria-busy={busy}>
+          <div className="panel-heading">
+            <h2 id="project-idle-heading">默认空闲策略</h2>
+          </div>
+          <p>仅应用于之后新建的计算实例，创建时可单独覆盖。</p>
+          {current.lifecycle && (
+            <p data-testid="current-project-idle">
+              {current.lifecycle_inherited ? '跟随平台空闲策略' : '项目空闲策略'} ·{' '}
+              {idleSummary(current.lifecycle)}
+            </p>
+          )}
+          {idleValue &&
+          current.lifecycle &&
+          typeof current.lifecycle_inherited === 'boolean' &&
+          idleLimits(idleCap) ? (
+            canEdit ? (
+              <div className="lifecycle-panel">
+                <IdleFields
+                  capability={idleCap}
+                  value={idleValue}
+                  disabled={idleBlocked || confirmIdleReset}
+                  onChange={(next) => {
+                    setIdleDraft(next);
+                    setIdleNotice('');
+                  }}
+                />
+                <IdleImpact />
+                {confirmIdleReset ? (
+                  <>
+                    <p>以后新建的实例将跟随平台空闲策略 · {idleSummary(idleDefaultValue)}</p>
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy}
+                      onClick={() => setConfirmIdleReset(false)}
+                    >
+                      取消恢复
+                    </button>
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={idleBlocked}
+                      onClick={() => void saveIdle(null)}
+                    >
+                      确认恢复空闲策略
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {!current.lifecycle_inherited && (
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={idleBlocked}
+                        onClick={() => {
+                          setConfirmIdleReset(true);
+                          setIdleNotice('');
+                        }}
+                      >
+                        恢复平台空闲策略
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={idleBlocked || !canSaveIdle}
+                      onClick={() => void saveIdle(idleValue)}
+                    >
+                      保存默认空闲策略
+                    </button>
+                    {idleDraft && (
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setIdleDraft(undefined);
+                          setIdleNotice('');
+                        }}
+                      >
+                        取消空闲设置
+                      </button>
+                    )}
+                  </>
+                )}
+                {idleNotice && <p role="status">{idleNotice}</p>}
+                {error && <p role="status">保存已暂停。请在默认计算资源区域重新读取项目设置。</p>}
+              </div>
+            ) : (
+              <>
+                <p>只有项目管理员可以更改默认空闲策略。</p>
+                {idleReason(idleCap) && <p role="status">{idleReason(idleCap)}</p>}
+              </>
+            )
+          ) : (
+            <p role="status">当前项目未提供完整的空闲策略信息，无法修改。</p>
+          )}
+        </section>
+      )}
     </>
   );
 }

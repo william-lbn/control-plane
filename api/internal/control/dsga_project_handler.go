@@ -78,7 +78,14 @@ func (s *server) dsgaCreationFailure(w http.ResponseWriter, r *http.Request, err
 	var correction *dsgaSizingHint
 	switch {
 	case errors.As(err, &correction):
-		jsonResponse(w, http.StatusUnprocessableEntity, correction.response(requestID(r)))
+		// Older clients validate a closed error schema. Negotiate only the
+		// representation, after admission, without changing a stored intent.
+		hint := *correction
+		values := r.Header.Values("X-Neon-Compute-Sizing")
+		if r.Method == http.MethodPost && len(values) == 1 && values[0] == "cpu-step-milli" {
+			hint.CPUStepMilli = dsgaCPUStepMilli
+		}
+		jsonResponse(w, http.StatusUnprocessableEntity, hint.response(requestID(r)))
 	case errors.Is(err, errDSGACreationAuthority):
 		fail(w, r, 403, "creation_authority_changed", "Current organization creation permission is required")
 	case errors.Is(err, errDSGACreationConflict), errors.As(err, &pgerr) && pgerr.Code == "23505":
@@ -89,6 +96,10 @@ func (s *server) dsgaCreationFailure(w http.ResponseWriter, r *http.Request, err
 		fail(w, r, 409, "writer_retirement_unconfirmed", "The previous writer retirement is not yet confirmed")
 	case errors.Is(err, errOrganizationQuota):
 		fail(w, r, 429, "organization_quota_exceeded", "Organization resources and pending creations exceed quota")
+	case errors.Is(err, errLifecycleUnavailable):
+		fail(w, r, 409, "dsga_lifecycle_not_available", "Reload lifecycle capabilities before enabling automatic suspension")
+	case errors.Is(err, errLifecycleInvalid):
+		fail(w, r, 422, "invalid_lifecycle", "Supply the exact idle timeout and scale-to-zero policy")
 	case errors.Is(err, errComputeDefaultsChanged):
 		fail(w, r, 409, "compute_defaults_changed", "Refresh the project defaults and current catalog before confirming your selection")
 	case errors.Is(err, errComputeDefaultsInvalid):

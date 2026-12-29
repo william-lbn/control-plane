@@ -6,10 +6,20 @@ import type {
   BranchComputeMode,
   Operation,
   Capabilities,
+  IdlePolicy,
   PostgresRuntime,
 } from '../../api';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
+import { IdleFields, IdleImpact } from '../compute/IdleFields';
+import {
+  canEditIdle,
+  idleDefault,
+  idleLimits,
+  idleReason,
+  idleRequest,
+  idleSummary,
+} from '../compute/idlePolicy';
 import { SizingFields } from '../compute/SizingFields';
 import {
   availabilityLabel,
@@ -28,7 +38,12 @@ import {
   validSizing,
 } from '../compute/sizing';
 import type { Bounds } from '../compute/sizing';
-import { canCreateEndpoint, endpointComputeFields, validLegacyBounds } from './endpointDefaults';
+import {
+  canCreateEndpoint,
+  creationIdleIssue,
+  endpointComputeFields,
+  validLegacyBounds,
+} from './endpointDefaults';
 import type { EndpointProject } from './endpointDefaults';
 import { useEndpointDefaults } from './useEndpointDefaults';
 import { branchComputeFields } from './branchComputeFields';
@@ -214,6 +229,8 @@ export function CreateResource({
     projectId,
   );
   const [override, setOverride] = useState(false);
+  const [overrideIdle, setOverrideIdle] = useState(false);
+  const [idleDraft, setIdleDraft] = useState<IdlePolicy>();
   const [forbidden, setForbidden] = useState(false);
   const accessDenied =
     forbidden || (kind === 'endpoint' && !canCreateEndpoint(endpointProject, projectId));
@@ -260,13 +277,24 @@ export function CreateResource({
   const resourceLimits = selectedRuntime?.bounds;
   const managedRuntime =
     selectedRuntime && usesPublishedBounds(selectedRuntime) ? selectedRuntime : undefined;
+  const chosen = inheriting ? defaults.preview?.runtime : selectedRuntime;
+  const idleCap = inheriting
+    ? defaults.preview?.value.lifecycle_capability
+    : chosen?.lifecycle_capability;
+  const idleBase = defaults.enabled ? defaults.preview?.value.lifecycle : idleDefault(idleCap);
+  const requestedIdle = overrideIdle ? idleDraft : null;
+  const idleWarning =
+    defaults.preview && chosen && requestedIdle !== undefined
+      ? creationIdleIssue(defaults.preview.value, chosen, requestedIdle, inheriting)
+      : '';
   const endpointFields =
-    defaults.ready && defaults.preview && endpointProject
+    defaults.ready && defaults.preview && endpointProject && requestedIdle !== undefined
       ? endpointComputeFields(
           endpointProject,
           defaults.preview.value,
-          inheriting ? defaults.preview.runtime : selectedRuntime,
+          chosen,
           inheriting ? null : bounds,
+          requestedIdle,
         )
       : undefined;
   const branchCompute = branchComputeFields(
@@ -298,7 +326,7 @@ export function CreateResource({
     (!defaults.enabled || defaults.ready) &&
     matchingSource &&
     usesPublishedBounds(matchingSource) &&
-    (!selectedRuntime || !sizingValid)
+    (!selectedRuntime || !validBirthSizing(bounds, matchingSource))
       ? matchingComputeChoices(runtimes, matchingSource, bounds)
       : [];
 
@@ -346,6 +374,17 @@ export function CreateResource({
       setBounds(initial);
     }
     setOverride(!override);
+    setError('');
+    resetKey();
+  }
+
+  function toggleIdle() {
+    if (sizingDisabled || !defaults.enabled) return;
+    if (!overrideIdle) {
+      if (!idleBase || !canEditIdle(idleCap)) return;
+      setIdleDraft(idleDraft ?? idleRequest(idleBase));
+    }
+    setOverrideIdle(!overrideIdle);
     setError('');
     resetKey();
   }
@@ -507,7 +546,12 @@ export function CreateResource({
         operation: Operation;
       }>(path, {
         method: 'POST',
-        headers: { 'Idempotency-Key': requestKey.current },
+        headers: {
+          'Idempotency-Key': requestKey.current,
+          ...(kind === 'project' || kind === 'endpoint'
+            ? { 'X-Neon-Compute-Sizing': 'cpu-step-milli' }
+            : {}),
+        },
         body: JSON.stringify(body),
       });
       received = true;
@@ -1056,6 +1100,58 @@ export function CreateResource({
               ))}
             </div>
           )}
+          {(kind !== 'branch' || withEndpoint) &&
+            (!defaults.enabled || defaults.ready) &&
+            chosen && (
+              <div className="lifecycle-panel" role="group" aria-label="新实例空闲策略">
+                <p>
+                  <strong>空闲自动暂停</strong>
+                </p>
+                {idleBase && idleLimits(idleCap) ? (
+                  <>
+                    <p>
+                      {defaults.enabled ? '项目空闲策略' : '平台空闲策略'} · {idleSummary(idleBase)}
+                    </p>
+                    {defaults.enabled ? (
+                      <>
+                        {overrideIdle && idleDraft ? (
+                          <IdleFields
+                            capability={idleCap}
+                            value={idleDraft}
+                            disabled={sizingDisabled}
+                            onChange={(next) => {
+                              setIdleDraft(next);
+                              resetKey();
+                            }}
+                          />
+                        ) : (
+                          <>
+                            <p>本次继承项目空闲策略。调整计算规格不会更改此选择。</p>
+                            {idleReason(idleCap) && <p role="status">{idleReason(idleCap)}</p>}
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={sizingDisabled || (!overrideIdle && !canEditIdle(idleCap))}
+                          onClick={toggleIdle}
+                        >
+                          {overrideIdle ? '恢复继承空闲策略' : '仅本次设置空闲策略'}
+                        </button>
+                        {idleWarning && (
+                          <p role="alert">{idleWarning} 请检查本次空闲设置或重新读取项目默认值。</p>
+                        )}
+                      </>
+                    ) : (
+                      <p>{idleReason(idleCap)}此创建入口不支持单独设置空闲策略。</p>
+                    )}
+                    <IdleImpact />
+                  </>
+                ) : (
+                  <p role="status">{idleWarning || '未读取到完整的空闲策略信息，不能在此设置。'}</p>
+                )}
+              </div>
+            )}
           <div className="create-actions">
             <button className="button" type="button" onClick={onClose} disabled={busy}>
               关闭

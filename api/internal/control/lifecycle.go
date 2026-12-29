@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type suspendPayload struct {
@@ -250,6 +252,10 @@ func (k *kubeClient) waitVMGenerationDeletion(ctx context.Context, p suspendPayl
 }
 
 func (s *server) queueSuspend(ctx context.Context, p suspendPayload, actor, request string) (string, error) {
+	return s.queueLegacySuspend(ctx, p, actor, request, nil)
+}
+
+func (s *server) queueLegacySuspend(ctx context.Context, p suspendPayload, actor, request string, observed *legacyIdleObservation) (string, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -261,6 +267,14 @@ func (s *server) queueSuspend(ctx context.Context, p suspendPayload, actor, requ
 	}
 	if managed {
 		return "", errDSGALifecycleDriverRequired
+	}
+	if actor == dsgaIdleActor || observed != nil {
+		if observed == nil || actor != dsgaIdleActor {
+			return "", errLegacyIdleChanged
+		}
+		if err := confirmLegacyIdle(ctx, tx, p, *observed); err != nil {
+			return "", err
+		}
 	}
 	var exists bool
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE resource_type='endpoint'
@@ -329,12 +343,9 @@ func (s *server) endpointLifecycle(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 422, "unsupported_endpoint", "Only a ready managed NeonVM supports lifecycle settings")
 		return
 	}
-	var body struct {
-		ScaleToZero        bool `json:"scale_to_zero"`
-		IdleTimeoutSeconds int  `json:"idle_timeout_seconds"`
-	}
-	if err := readJSON(r, &body); err != nil || body.IdleTimeoutSeconds < 60 || body.IdleTimeoutSeconds > 3600 {
-		fail(w, r, 422, "invalid_lifecycle", "idle_timeout_seconds must be 60-3600")
+	var body computeLifecycle
+	if err := readJSON(r, &body); err != nil || !body.valid() {
+		fail(w, r, 422, "invalid_lifecycle", "Supply scale_to_zero and the exact timeout in the published range")
 		return
 	}
 	project, endpoint := r.PathValue("project"), r.PathValue("endpoint")
@@ -343,15 +354,20 @@ func (s *server) endpointLifecycle(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 503, "metadata_unavailable", "Could not confirm endpoint lifecycle driver")
 		return
 	}
-	if body.ScaleToZero && managed && !dsgaAutoSuspensionEnabled() {
-		fail(w, r, 409, "dsga_lifecycle_not_available", "Automatic DSGA suspension is unavailable")
-		return
-	}
 	if r.Header.Get("If-Match") != fmt.Sprintf("\"%v\"", item["version"]) {
 		fail(w, r, 412, "version_mismatch", "Reload endpoint before editing")
 		return
 	}
 	ctx := r.Context()
+	u, org := userFrom(r), accessFrom(r).OrganizationID
+	var err error
+	if managed {
+		ctx, err = dsgaCreationRequestContext(r)
+		if err != nil || (u.APIKey && roleLevel(u.KeyRole) < 2) {
+			fail(w, r, 403, "forbidden", "Current project write permission is required")
+			return
+		}
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		fail(w, r, 503, "metadata_unavailable", "Could not update lifecycle")
@@ -359,39 +375,72 @@ func (s *server) endpointLifecycle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	if managed {
-		// Share the endpoint row lock with manual and automatic admission so a
-		// policy edit is ordered before selection or rejected once selected.
-		var version int64
-		if err := tx.QueryRow(ctx, "SELECT version FROM endpoints WHERE id=$1 AND project_id=$2 FOR UPDATE",
-			endpoint, project).Scan(&version); err != nil {
-			fail(w, r, 503, "metadata_unavailable", "Could not confirm current lifecycle policy")
+		if _, _, _, err = lockDSGAEndpointAuthority(ctx, tx, org, project, u.ID); err != nil {
+			if errors.Is(err, errDSGACreationAuthority) {
+				fail(w, r, 403, "forbidden", "Current project write permission is required")
+			} else {
+				fail(w, r, 503, "metadata_unavailable", "Could not confirm project authority")
+			}
 			return
 		}
-		if r.Header.Get("If-Match") != fmt.Sprintf("\"%d\"", version) {
-			fail(w, r, 412, "version_mismatch", "Reload endpoint before editing")
-			return
-		}
-		var selected bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE project_id=$1 AND resource_id=$2 AND action=$3
- AND (state IN ('queued','running','retry_wait') OR (state='failed' AND retryable)))`,
-			project, endpoint, dsgaSuspendAction).Scan(&selected); err != nil {
-			fail(w, r, 503, "metadata_unavailable", "Could not confirm selected suspension")
-			return
-		}
-		if selected {
-			fail(w, r, 409, "operation_conflict", "Finish the selected suspension before editing lifecycle")
-			return
-		}
+	} else if err := lockLegacyLifecycleAuthority(ctx, tx, org, project, u); err != nil {
+		failLegacyLifecycleAuthorization(w, r, err)
+		return
 	}
-	tag, err := tx.Exec(ctx, `UPDATE endpoints SET scale_to_zero=$3,idle_timeout_seconds=$4,
-		version=version+1,updated_at=now() WHERE id=$1 AND project_id=$2 AND version=$5 AND state='active' AND deleted_at IS NULL`,
-		endpoint, project, body.ScaleToZero, body.IdleTimeoutSeconds, item["version"])
+	// Order the policy edit against manual and automatic suspension.
+	var version int64
+	if err = tx.QueryRow(ctx, "SELECT version FROM endpoints WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL FOR UPDATE", endpoint, project).Scan(&version); err != nil {
+		fail(w, r, 503, "metadata_unavailable", "Could not confirm current lifecycle policy")
+		return
+	}
+	if r.Header.Get("If-Match") != fmt.Sprintf("\"%d\"", version) {
+		fail(w, r, 412, "version_mismatch", "Reload endpoint before editing")
+		return
+	}
+	statuses, err := s.readEndpointLifecycle(ctx, tx, []string{endpoint})
+	status, ok := statuses[endpoint]
+	if err != nil || !ok || status.version != version || status.managed != managed || status.project != project {
+		fail(w, r, 503, "metadata_unavailable", "Could not confirm endpoint lifecycle driver")
+		return
+	}
+	if !status.capability.CanDisable {
+		fail(w, r, 409, "operation_conflict", "Reload the endpoint after its current operation finishes")
+		return
+	}
+	if body.ScaleToZero && !status.capability.Enabled {
+		code := "dsga_lifecycle_not_available"
+		if !managed {
+			code = "lifecycle_not_available"
+		}
+		fail(w, r, 409, code, "Automatic suspension is unavailable")
+		return
+	}
+	// Return the row written by this transaction, even if a later writer
+	// updates the policy between commit and decoration.
+	rows, err := tx.Query(ctx, `UPDATE endpoints SET scale_to_zero=$3,idle_timeout_seconds=$4,
+        version=version+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$2 AND version=$5 AND state='active'
+        AND workload_kind='neonvm' AND deleted_at IS NULL RETURNING *`,
+		endpoint, project, body.ScaleToZero, body.IdleTimeoutSeconds, version)
 	if err != nil {
 		fail(w, r, 503, "metadata_unavailable", "Could not update lifecycle")
 		return
 	}
-	if tag.RowsAffected() != 1 {
+	updated, err := pgx.CollectOneRow(rows, pgx.RowToMap)
+	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, r, 412, "version_mismatch", "Reload endpoint before editing")
+		return
+	}
+	if err != nil || updated["version"] != version+1 || updated["scale_to_zero"] != body.ScaleToZero || updated["idle_timeout_seconds"] != int32(body.IdleTimeoutSeconds) {
+		fail(w, r, 503, "metadata_unavailable", "Could not confirm updated lifecycle")
+		return
+	}
+	if managed {
+		if err = lockDSGARequestCredentialForProject(ctx, tx, org, u.ID, project); err != nil {
+			fail(w, r, 403, "forbidden", "Current project write permission is required")
+			return
+		}
+	} else if err := lockLegacyLifecycleCredential(r, tx, org, project, endpoint, u); err != nil {
+		failLegacyLifecycleAuthorization(w, r, err)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -399,7 +448,6 @@ func (s *server) endpointLifecycle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), userFrom(r).ID, "update_lifecycle", "endpoint", r.PathValue("endpoint"), "succeeded", requestID(r))
-	updated, _ := s.one(r.Context(), "SELECT * FROM endpoints WHERE id=$1", r.PathValue("endpoint"))
 	jsonResponse(w, 200, s.decorateEndpoint(r.Context(), updated))
 }
 
@@ -451,7 +499,12 @@ func (s *server) runIdleController(ctx context.Context) {
 					continue
 				}
 				p := suspendPayload{ProjectID: stringVal(item["project_id"]), EndpointID: endpointID, WorkloadName: stringVal(item["workload_name"]), ExpectedVMUID: stringVal(runtime["workload_uid"])}
-				if _, err = s.queueSuspend(ctx, p, dsgaIdleActor, newID("req_")); err != nil {
+				version, ok := item["version"].(int64)
+				if !ok {
+					continue
+				}
+				observed := legacyIdleObservation{version: version, seconds: int(seconds), born: born}
+				if _, err = s.queueLegacySuspend(ctx, p, dsgaIdleActor, newID("req_"), &observed); err != nil && !errors.Is(err, errLegacyIdleChanged) {
 					s.logger.Warn("idle suspend enqueue", "endpoint_id", endpointID, "error_type", fmt.Sprintf("%T", err))
 				}
 			}

@@ -1,5 +1,15 @@
 package control
 
+// The current DSGA creation protocol expresses both Guest CPU bounds as
+// multiples of this many millicores. It is neither a product minimum nor a
+// Runner reservation. Legacy VM profiles have their own CPU/memory pair rules.
+const dsgaCPUStepMilli = 250
+
+func (row dsgaProjectPolicy) containsCPU(low, high int) bool {
+	return row.Bounds.MinCPU <= low && low <= high && high <= row.Bounds.MaxCPU &&
+		low%dsgaCPUStepMilli == 0 && high%dsgaCPUStepMilli == 0
+}
+
 // The release, not the tenant, owns the measured Runner floor. Bounds is the
 // qualified envelope. Defaults only apply to omitted inputs on new resources.
 // A frozen operation contains the selected Pod requests, never this policy.
@@ -17,8 +27,7 @@ func (row dsgaProjectPolicy) initialBounds() createBounds {
 
 func (row dsgaProjectPolicy) containsCompute(b createBounds) bool {
 	slot := row.Creation.MemorySlotBytes
-	return slot != 0 && b.MinCPU >= row.Bounds.MinCPU && b.MinCPU <= b.MaxCPU && b.MaxCPU <= row.Bounds.MaxCPU &&
-		b.MinCPU%250 == 0 && b.MaxCPU%250 == 0 && b.MinMem >= row.Bounds.MinMem && b.MinMem <= b.MaxMem &&
+	return slot != 0 && row.containsCPU(b.MinCPU, b.MaxCPU) && b.MinMem >= row.Bounds.MinMem && b.MinMem <= b.MaxMem &&
 		b.MaxMem <= row.Bounds.MaxMem && (uint64(b.MinMem)<<20)%slot == 0 && (uint64(b.MaxMem)<<20)%slot == 0
 }
 

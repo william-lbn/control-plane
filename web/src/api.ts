@@ -65,7 +65,23 @@ export type Runtime = {
   workload_created_at?: string;
   error?: string;
 };
+export type IdlePolicy = {
+  scale_to_zero: boolean;
+  idle_timeout_seconds: number;
+};
+export type LifecycleCapability = {
+  resume_mode?: 'explicit' | 'unavailable' | 'unverified';
+  enabled: boolean;
+  can_disable: boolean;
+  reason: string;
+  min_idle_timeout_seconds: number;
+  max_idle_timeout_seconds: number;
+  step_seconds: number;
+  default_idle_timeout_seconds: number;
+  default_scale_to_zero: boolean;
+};
 export type Endpoint = {
+  lifecycle_capability?: LifecycleCapability;
   sql_admission?: { state: 'blocked' | 'no_recorded_closure' | 'unknown'; reason?: string };
   connection_defaults?: {
     mode: 'platform' | 'managed';
@@ -103,7 +119,10 @@ type ComputeBounds = {
   max_memory_mib: number;
 };
 export type PostgresRuntime = {
+  lifecycle_capability?: LifecycleCapability;
   catalog_version?: string;
+  /** Allocatable CPU quantum in millicores. Not a preset or a reservation. */
+  cpu_step_milli?: number;
   fixed_cpu_only?: boolean;
   memory_birth_ranges?: MemoryBirthRange[];
   min_selectable_max_cpu_milli?: number;

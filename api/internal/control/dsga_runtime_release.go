@@ -128,6 +128,7 @@ func selectDSGAFlavorFrom(policies []dsgaProjectPolicy, version uint32, region, 
 // 公开投影仅包含产品选择项，绝不返回镜像、Service UID、节点或私有凭据来源。
 // create_enabled表示平台开关，不表示创建完成；实际就绪仍由Operation及SQL回读决定。
 type postgresRuntimeOption struct {
+	LifecycleCapability lifecycleCapability `json:"lifecycle_capability"`
 	CatalogVersion      string              `json:"catalog_version,omitempty"`
 	FixedCPUOnly        bool                `json:"fixed_cpu_only,omitempty"`
 	DefaultBounds       *createBounds       `json:"default_bounds,omitempty"`
@@ -138,6 +139,7 @@ type postgresRuntimeOption struct {
 	CreateEnabled       bool                `json:"create_enabled"`
 	MemoryScaling       string              `json:"memory_scaling"`
 	Bounds              createBounds        `json:"bounds"`
+	CPUStepMilli        int                 `json:"cpu_step_milli,omitempty"`
 	MemorySlotMiB       uint64              `json:"memory_slot_mib"`
 	MemoryBirthRanges   *[]birthMemoryRange `json:"memory_birth_ranges,omitempty"`
 	MinSelectableMaxCPU int                 `json:"min_selectable_max_cpu_milli,omitempty"`
@@ -158,7 +160,7 @@ func managedProjectCreation() bool {
 func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 	runtimes, flavors = []postgresRuntimeOption{}, []postgresRuntimeOption{}
 	if !managedProjectCreation() {
-		return []postgresRuntimeOption{{PostgresVersion: 16, RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: 1024}}, flavors
+		return []postgresRuntimeOption{{PostgresVersion: 16, LifecycleCapability: legacyIdleCapability(), RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: 1024}}, flavors
 	}
 	if s.kube == nil {
 		return
@@ -176,7 +178,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 	versions := make(map[scope]string)
 	for i, p := range policies {
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
-			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
+			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, CPUStepMilli: dsgaCPUStepMilli, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
 			MemoryBirthRanges: birthRanges[i]}
 		key := scope{option.PostgresVersion, option.RegionID}
 		if versions[key] == "" {
@@ -184,6 +186,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 			versions[key] = defaults.catalog(policies).version
 		}
 		option.CatalogVersion = versions[key]
+		option.LifecycleCapability = s.birthIdleCapability(p.Creation)
 		if p.ComputeSizing != nil {
 			initial := p.initialBounds()
 			option.DefaultBounds = &initial
@@ -194,6 +197,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 		}
 		if option.MemoryBirthRanges != nil && len(*option.MemoryBirthRanges) == 0 {
 			option.CreateEnabled = false
+			option.LifecycleCapability = idleCapability("runtime_unavailable", true)
 		}
 		if option.MemoryBirthRanges != nil {
 			option.MinSelectableMaxCPU = p.minSelectableMaxCPU()

@@ -1,5 +1,7 @@
 import { useId, useState } from 'react';
 import {
+  cpuTracks,
+  creationCpuStep,
   fixedBounds,
   isFixedSize,
   matchesBirthRange,
@@ -44,6 +46,8 @@ export function SizingFields({
   const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits);
   const peers = !cpuLocked && birth ? (fixed ? inputHints?.fixed : inputHints?.auto) : undefined;
   const memoryHints = choices && [...choices, ...(peers?.ranges ?? [])];
+  const cpuStep = cpuLocked ? undefined : creationCpuStep(birth?.cpuStepMilli);
+  const tracks = birth && !cpuLocked ? cpuTracks(value, limits, fixed, birth) : [];
   const modes = sizingModes(limits, cpuLocked, birth);
   const issue = sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked, birth);
   const policy = { limits, memoryStep, memoryTargets, cpuLocked, birth };
@@ -111,7 +115,7 @@ export function SizingFields({
     label: string,
     min: number,
     max: number,
-    step: number,
+    step: number | undefined,
     scale: number,
   ) {
     const cpu = scale === 1000;
@@ -137,7 +141,7 @@ export function SizingFields({
           aria-invalid={issue?.field === (cpu ? 'cpu' : 'memory')}
           min={min / scale}
           max={max / scale}
-          step={step / scale}
+          step={step === undefined ? 'any' : step / scale}
           value={Number.isFinite(value[key]) ? value[key] / scale : ''}
           disabled={disabled}
           readOnly={(min === max && !canExplore) || (cpu && cpuLocked)}
@@ -191,12 +195,37 @@ export function SizingFields({
           <option key={cpu} value={cpu / 1000} />
         ))}
       </datalist>
+      {tracks.length > 0 && (
+        <div className="sizing-review">
+          {tracks.map(({ key, label, min, max, step }) => (
+            <label key={key}>
+              {label} · {value[key] / 1000} vCPU
+              <input
+                type="range"
+                aria-label={label}
+                aria-valuetext={value[key] / 1000 + ' vCPU'}
+                aria-describedby={description}
+                disabled={disabled}
+                min={min}
+                max={max}
+                step={step}
+                value={value[key]}
+                onChange={(event) => {
+                  const result = { ...value, [key]: event.currentTarget.valueAsNumber };
+                  edit(fixed ? fixedBounds(result) : result);
+                }}
+              />
+            </label>
+          ))}
+          <p>每格 {tracks[0].step / 1000} vCPU。也可以直接输入数值。</p>
+        </div>
+      )}
       {field(
         'min_cpu_milli',
         fixed ? 'CPU' : '最小 CPU',
         fixed && birth ? birth.maxCPUFloor : limits.min_cpu_milli,
         limits.max_cpu_milli,
-        250,
+        cpuStep,
         1000,
       )}
       {!fixed &&
@@ -205,7 +234,7 @@ export function SizingFields({
           '最大 CPU',
           birth?.maxCPUFloor ?? limits.min_cpu_milli,
           limits.max_cpu_milli,
-          250,
+          cpuStep,
           1000,
         )}
       {choices && (
@@ -340,6 +369,9 @@ export function SizingFields({
         </p>
         <div id={helpId}>
           <p>当前规格范围为 {resourceRange(limits)}。</p>
+          {!fixed && !issue && isFixedSize(value) && (
+            <p>上下限相同，当前资源将保持固定。拉开允许的上下限即可自动伸缩。</p>
+          )}
           {!!peers?.cpu.length && (
             <p>也可填写同地域其他规格的 CPU 和内存。匹配后请手动切换，填写值会保留。</p>
           )}
@@ -362,6 +394,7 @@ export function SizingFields({
               恢复默认值 · {resourceRange(initial)}
             </button>
           )}
+          {cpuStep !== undefined && !tracks.length && <p>CPU 每次可调整 {cpuStep / 1000} vCPU。</p>}
           {birth && birth.maxCPUFloor > limits.min_cpu_milli && (
             <p>CPU 上限至少为 {birth.maxCPUFloor / 1000} vCPU。</p>
           )}
@@ -374,7 +407,6 @@ export function SizingFields({
           )}
           {!modes.fixed && <p>当前边界不支持固定规格。</p>}
           {!modes.auto && <p>当前可选组合不支持自动伸缩。</p>}
-          {!fixed && !issue && isFixedSize(value) && <p>上下限相同，等同于固定规格。</p>}
           {!fixed && !issue && !isFixedSize(value) && (
             <p>系统根据负载在所选范围内自动调整 CPU 或内存，上下限相同的资源保持固定。</p>
           )}

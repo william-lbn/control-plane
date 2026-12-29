@@ -46,12 +46,15 @@ function offeredRanges(hint: Record<string, unknown>) {
   } = limits;
   const floor = hint.min_selectable_max_cpu_milli;
   const slot = hint.memory_slot_mib;
+  const step = hint.cpu_step_milli;
   if (
     !positive(cpu) ||
     !positive(maxCPU) ||
     !positive(floor) ||
     cpu > floor ||
     floor > maxCPU ||
+    (step !== undefined &&
+      (!positive(step) || cpu % step !== 0 || floor % step !== 0 || maxCPU % step !== 0)) ||
     !positive(memory) ||
     !positive(maxMemory) ||
     memory > maxMemory ||
@@ -64,6 +67,7 @@ function offeredRanges(hint: Record<string, unknown>) {
   const ramRange = range(memory, maxMemory, 1024);
   const limitsText =
     `当前范围为 ${cpuRange} vCPU / ${ramRange} GiB。` +
+    (positive(step) ? `CPU 步长为 ${step / 1000} vCPU。` : '') +
     `CPU 上限至少为 ${floor / 1000} vCPU，内存步长为 ${slot} MiB。`;
   const pairs = hint.memory_birth_ranges;
   if (!Array.isArray(pairs)) return limitsText;
