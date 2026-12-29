@@ -77,6 +77,9 @@ func readDSGAProjectPolicy(namespace string) (dsgaProjectPolicy, error) {
 }
 
 func validateDSGAProjectPolicy(namespace string, policy dsgaProjectPolicy) (dsgaProjectPolicy, error) {
+	if !policy.Creation.VM.runnerSourceMatches(policy.Creation.Image, policy.Creation.postgresVersion(), policy.Bounds.MinCPU, policy.Bounds.MaxCPU) {
+		return policy, errDSGACreationPlan
+	}
 	if policy.ProtocolVersion != 1 || !validDSGAFlavorID(policy.Creation.FlavorID) || !dsgaSupportedPostgresVersion(policy.Creation.postgresVersion()) ||
 		!validDSGASlotWALKeep(policy.Creation.SlotWALKeepMiB, policy.Creation.VM) ||
 		policy.Creation.Namespace != namespace || policy.Region == "" || len(policy.Region) > 128 || strings.TrimSpace(policy.Region) != policy.Region ||

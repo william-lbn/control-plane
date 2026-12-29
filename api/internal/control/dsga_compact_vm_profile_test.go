@@ -116,3 +116,86 @@ func TestDSGACompactProjectionUsesOneOriginalGeometry(t *testing.T) {
 		})
 	}
 }
+
+// Pure admission cases, with no claim about live memory consumption.
+func TestRunnerEnvelopeBudget(t *testing.T) {
+	const mib = 1 << 20
+	for _, pg := range []uint32{17, 18} {
+		_, plan := compactVMFixture(t, pg)
+		v := plan.VM.clone()
+		e := &dsgaRunnerEnvelope{
+			ProtocolVersion: 1, EvidenceSHA256: fmt.Sprintf("%064x", pg),
+			Architecture: v.Architecture, RunnerImage: v.RunnerImage, KernelImage: v.KernelImage,
+			GuestImage: plan.Image, PostgresVersion: pg, MinCPU: 500, MaxCPU: 750,
+			GuestBytes: 1024 * mib, InitPeakBytes: 1241 * mib, RuntimeOverheadBytes: 243 * mib,
+			SafetyMarginBytes: 32 * mib, HostOverheadBytes: 256 * mib,
+		}
+		v.RunnerEnvelope = e
+		if !v.runnerSourceMatches(plan.Image, pg, 500, 750) || v.runnerSourceMatches(plan.Image, pg, 250, 500) ||
+			v.runnerSourceMatches(plan.Image, pg, 500, 1000) || v.runnerSourceMatches(plan.Image, pg+1, 500, 500) ||
+			v.runnerSourceMatches(plan.Image+"x", pg, 500, 500) {
+			t.Fatal("source or qualified interval")
+		}
+		for _, tt := range []struct{ boot, runtime, host, want int64 }{
+			{1241, 243, 256, 1299}, {1456, 243, 256, 1488}, {1241, 288, 256, 1344}, {1241, 243, 384, 1408},
+		} {
+			row := v.clone()
+			row.RunnerEnvelope.InitPeakBytes = tt.boot * mib
+			row.RunnerEnvelope.RuntimeOverheadBytes = tt.runtime * mib
+			row.RunnerEnvelope.HostOverheadBytes = tt.host * mib
+			for _, delta := range []int64{-1, 0, 1} {
+				n := tt.want*mib + delta
+				row.RunnerPodResources.MemoryRequestBytes = n
+				row.RunnerPodResources.MemoryLimitBytes = n
+				if ok := row.validatePodResourcesForBounds(500, 1024) == nil; ok != (delta == 0) {
+					t.Fatalf("pg%d %v delta=%d accepted=%v", pg, tt, delta, ok)
+				}
+			}
+		}
+		if e.InitPeakBytes != 1241*mib || e.RuntimeOverheadBytes != 243*mib || e.HostOverheadBytes != 256*mib ||
+			plan.VM.RunnerEnvelope != nil || plan.VM.validatePodResourcesForBounds(500, 1024) != nil {
+			t.Fatal("mutated frozen plan")
+		}
+	}
+}
+
+func TestRunnerEnvelopeRejectsDrift(t *testing.T) {
+	const mib = 1 << 20
+	_, plan := compactVMFixture(t, 17)
+	v := plan.VM.clone()
+	v.RunnerPodResources.MemoryRequestBytes = 1299 * mib
+	v.RunnerPodResources.MemoryLimitBytes = 1299 * mib
+	if v.validatePodResourcesForBounds(500, 1024) == nil {
+		t.Fatal("legacy budget silently reduced")
+	}
+	v.RunnerEnvelope = &dsgaRunnerEnvelope{
+		ProtocolVersion: 1, EvidenceSHA256: fmt.Sprintf("%064x", 1), Architecture: v.Architecture,
+		RunnerImage: v.RunnerImage, KernelImage: v.KernelImage, GuestImage: plan.Image, PostgresVersion: 17,
+		MinCPU: 500, MaxCPU: 500, GuestBytes: 1024 * mib, InitPeakBytes: 1241 * mib,
+		RuntimeOverheadBytes: 243 * mib, SafetyMarginBytes: 32 * mib, HostOverheadBytes: 256 * mib,
+	}
+	if err := v.validatePodResourcesForBounds(500, 1024); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*dsgaVMProfile){
+		"empty":        func(x *dsgaVMProfile) { x.RunnerEnvelope.EvidenceSHA256 = fmt.Sprintf("%064x", 0) },
+		"overflow":     func(x *dsgaVMProfile) { x.RunnerEnvelope.RuntimeOverheadBytes = 1<<63 - 1 },
+		"margin":       func(x *dsgaVMProfile) { x.RunnerEnvelope.SafetyMarginBytes = 1<<63 - 1 },
+		"host":         func(x *dsgaVMProfile) { x.RunnerEnvelope.HostOverheadBytes = 0 },
+		"cpu":          func(x *dsgaVMProfile) { x.RunnerEnvelope.MaxCPU = 250 },
+		"boot":         func(x *dsgaVMProfile) { x.CompactBoot.CPUMillicores = 750 },
+		"kernel":       func(x *dsgaVMProfile) { x.RunnerEnvelope.KernelImage += "x" },
+		"runner":       func(x *dsgaVMProfile) { x.RunnerEnvelope.RunnerImage += "x" },
+		"architecture": func(x *dsgaVMProfile) { x.RunnerEnvelope.Architecture += "x" },
+		"memory":       func(x *dsgaVMProfile) { x.RunnerEnvelope.GuestBytes-- },
+		"limits":       func(x *dsgaVMProfile) { x.RunnerPodResources.MemoryRequestBytes-- },
+		"missing":      func(x *dsgaVMProfile) { x.CompactBoot = nil },
+		"unsupported":  func(x *dsgaVMProfile) { x.ProtocolVersion = 5 },
+	} {
+		row := v.clone()
+		change(&row)
+		if row.validatePodResourcesForBounds(500, 1024) == nil {
+			t.Error(name)
+		}
+	}
+}

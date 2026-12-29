@@ -221,6 +221,11 @@ func projectFixedPilot(base, trial dsgaProjectPolicy, compact *compactPilotMater
 		// inherited from the actual site. Never accept a replacement row.
 		expected.Creation.Image = compact.Guest
 		x.KernelImage = compact.Kernel
+		if !t.runnerSourceMatches(compact.Guest, trial.Creation.postgresVersion(), trial.Bounds.MinCPU, trial.Bounds.MaxCPU) ||
+			t.validatePodResourcesForBounds(trial.Bounds.MaxCPU, trial.Bounds.MaxMem) != nil {
+			return false
+		}
+		x.RunnerEnvelope = t.RunnerEnvelope
 		x.CompactBoot = t.CompactBoot
 		x.GenericGuest.PostgresBirth = t.GenericGuest.PostgresBirth
 		x.GenericGuest.PolicyTemplates = t.GenericGuest.PolicyTemplates

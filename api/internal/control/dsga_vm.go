@@ -17,9 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// DSGA Runner Pod必须有可调度的硬资源预算。内存预留沿用已验证的
-// PG17/PG18生产模板：Guest最大内存之外额外保留3Gi，覆盖QEMU/Runner及
-// 镜像初始化阶段；CPU request至少覆盖Guest最大CPU，limit由平台发行目录冻结。
+// Preserve the original PG17/PG18 contract for plans without per-release
+// measurements. Never reinterpret a frozen plan using a newer site policy.
 const dsgaRunnerPodMemoryOverheadBytes int64 = 3 << 30
 
 // dsgaRunnerPodResources是可信发行目录中的Kubernetes Runner Pod资源合同。
@@ -43,7 +42,7 @@ func (p *dsgaRunnerPodResources) validate() error {
 // 内存request必须等于limit，避免Kubernetes只预留较小request而实际Runner
 // 在初始化或Guest运行时使用更高内存；3Gi预留与既有11Gi/8Gi Guest模板一致。
 func (p *dsgaRunnerPodResources) validateForBounds(maxCPU, maxMemMiB int) error {
-	if p.validate() != nil || maxCPU <= 0 || maxMemMiB <= 0 {
+	if p.validate() != nil || maxCPU <= 0 || maxCPU > 1<<31-1 || maxMemMiB <= 0 || maxMemMiB > 1<<31-1 {
 		return errDSGACreationPlan
 	}
 	requiredMemory := int64(maxMemMiB)*(1<<20) + dsgaRunnerPodMemoryOverheadBytes
@@ -74,6 +73,8 @@ func (p *dsgaRunnerPodResources) requirements() core.ResourceRequirements {
 // 不从租户请求或恢复时env选择。v3冻结节点放置，v4冻结通用Guest启动，v5
 // 在原有启动合同上增加不可变Runner Pod硬资源预算；v6冻结CPU运行合同，旧版本保持原始投影。
 type dsgaVMProfile struct {
+	// Frozen by the release, never populated by a tenant or during recovery.
+	RunnerEnvelope *dsgaRunnerEnvelope       `json:"runner_envelope,omitempty"`
 	CompactBoot    *bootprotocol.CompactBoot `json:"compact_boot,omitempty"`
 	PrivatePrewarm *dsgaPrivatePrewarmBirth  `json:"private_prewarm,omitempty"`
 	// v6显式选择原Runner/Node固定CPU承诺；旧计划保持零值和原始JSON投影。
@@ -99,6 +100,9 @@ type dsgaVMProfile struct {
 }
 
 func (v dsgaVMProfile) validate() error {
+	if v.RunnerEnvelope != nil && !v.supportsRunnerEnvelope() {
+		return errDSGACreationPlan
+	}
 	if (v.ProtocolVersion != 1 && v.ProtocolVersion != 2 && v.ProtocolVersion != 3 && v.ProtocolVersion != 4 && v.ProtocolVersion != 5 && v.ProtocolVersion != 6) || (v.Architecture != "amd64" && v.Architecture != "arm64") ||
 		!dsgaPinnedImage.MatchString(v.RunnerImage) || !dsgaPinnedImage.MatchString(v.KernelImage) ||
 		v.RootDiskBytes < 1<<30 || v.RootDiskBytes > 1<<63-1 || v.RootDiskBytes%(1<<20) != 0 {
@@ -184,12 +188,21 @@ func (v dsgaVMProfile) validate() error {
 // validatePodResourcesForBounds只校验v5新增的Runner Pod硬预算。v3/v4是已
 // 发布的不可变历史协议，缺少该字段是其原始语义，不得在恢复时静默回填。
 func (v dsgaVMProfile) validatePodResourcesForBounds(maxCPU, maxMemMiB int) error {
+	if v.RunnerEnvelope != nil && !v.supportsRunnerEnvelope() {
+		return errDSGACreationPlan
+	}
 	if v.ProtocolVersion == 6 {
 		p := v.RunnerPodResources
 		if p.validate() != nil || v.RuntimeContractVersion != 1 || maxCPU <= 0 || maxCPU > 64000 ||
 			maxMemMiB <= 0 || maxMemMiB > 1<<31-1 || p.CPURequestMilli < int64(maxCPU) ||
-			p.CPURequestMilli != p.CPULimitMilli || p.CPULimitMilli > 64000 ||
-			p.MemoryRequestBytes < int64(maxMemMiB)*(1<<20)+dsgaRunnerPodMemoryOverheadBytes {
+			p.CPURequestMilli != p.CPULimitMilli || p.CPULimitMilli > 64000 {
+			return errDSGACreationPlan
+		}
+		guest := int64(maxMemMiB) << 20
+		if v.RunnerEnvelope != nil {
+			return v.RunnerEnvelope.check(v, guest, int64(maxCPU))
+		}
+		if p.MemoryRequestBytes < guest+dsgaRunnerPodMemoryOverheadBytes {
 			return errDSGACreationPlan
 		}
 		return nil
@@ -222,6 +235,10 @@ func (v dsgaVMProfile) validateResourceBudget(b dsgaBootstrapBudget) error {
 }
 
 func (v dsgaVMProfile) clone() dsgaVMProfile {
+	if v.RunnerEnvelope != nil {
+		envelope := *v.RunnerEnvelope
+		v.RunnerEnvelope = &envelope
+	}
 	if v.CompactBoot != nil {
 		compact := *v.CompactBoot
 		v.CompactBoot = &compact
@@ -426,4 +443,87 @@ func (binding *dsgaCreationBinding) prepareVM(ctx context.Context) (*vmv1.Virtua
 		return nil, err
 	}
 	return vm, nil
+}
+
+// The release verifier checks the underlying cold-boot and loaded-VM
+// observations. This projection is part of the immutable creation plan. A
+// profile change or an unmeasured shape requires a different qualification.
+type dsgaRunnerEnvelope struct {
+	ProtocolVersion      uint32 `json:"protocol_version"`
+	EvidenceSHA256       string `json:"evidence_sha256"`
+	Architecture         string `json:"architecture"`
+	RunnerImage          string `json:"runner_image"`
+	KernelImage          string `json:"kernel_image"`
+	GuestImage           string `json:"guest_image"`
+	PostgresVersion      uint32 `json:"postgres_version"`
+	MinCPU               int64  `json:"min_cpu_milli"`
+	MaxCPU               int64  `json:"max_cpu_milli"`
+	GuestBytes           int64  `json:"guest_bytes"`
+	InitPeakBytes        int64  `json:"init_peak_bytes"`
+	RuntimeOverheadBytes int64  `json:"runtime_overhead_bytes"`
+	SafetyMarginBytes    int64  `json:"safety_margin_bytes"`
+	HostOverheadBytes    int64  `json:"host_overhead_bytes"`
+}
+
+func (v dsgaVMProfile) supportsRunnerEnvelope() bool {
+	return v.ProtocolVersion == 6 && v.RuntimeContractVersion == 1 && v.CompactBoot != nil && v.PrivatePrewarm == nil
+}
+
+func (v dsgaVMProfile) runnerSourceMatches(guest string, pg uint32, low, high int) bool {
+	e := v.RunnerEnvelope
+	return e == nil || v.supportsRunnerEnvelope() && e.GuestImage == guest && e.PostgresVersion == pg &&
+		dsgaPinnedImage.MatchString(guest) && dsgaSupportedPostgresVersion(pg) && low > 0 && low <= high &&
+		e.MinCPU <= int64(low) && int64(high) <= e.MaxCPU
+}
+
+func (e dsgaRunnerEnvelope) check(v dsgaVMProfile, guest, cpu int64) error {
+	// The cold-start figure covers the entire pod. The steady-state figure
+	// excludes guest RAM. These peaks are alternatives, not additive charges.
+	if !v.supportsRunnerEnvelope() || v.RunnerPodResources == nil || guest <= 0 ||
+		e.ProtocolVersion != 1 || !validRunnerDigest(e.EvidenceSHA256) ||
+		e.Architecture != v.Architecture || e.RunnerImage != v.RunnerImage || e.KernelImage != v.KernelImage ||
+		!dsgaPinnedImage.MatchString(e.RunnerImage) || !dsgaPinnedImage.MatchString(e.KernelImage) ||
+		!dsgaPinnedImage.MatchString(e.GuestImage) || !dsgaSupportedPostgresVersion(e.PostgresVersion) ||
+		e.GuestBytes != guest || uint64(guest) != uint64(v.CompactBoot.MemoryBytes) ||
+		e.MinCPU <= 0 || e.MinCPU%250 != 0 || e.MaxCPU%250 != 0 || e.MaxCPU > 1<<32-1 || int64(v.CompactBoot.CPUMillicores) != cpu ||
+		cpu%250 != 0 || cpu < e.MinCPU || cpu > e.MaxCPU || v.RunnerPodResources.CPURequestMilli != cpu ||
+		e.HostOverheadBytes <= 0 || e.InitPeakBytes <= 0 || e.RuntimeOverheadBytes <= 0 || e.SafetyMarginBytes <= 0 {
+		return errDSGACreationPlan
+	}
+	// Ask the same boot protocol used by VM admission about both ends
+	// instead of encoding a second maximum CPU quota in the API.
+	for _, n := range [...]int64{e.MinCPU, e.MaxCPU} {
+		boot := *v.CompactBoot
+		boot.CPUMillicores = uint32(n)
+		if boot.Validate() != nil {
+			return errDSGACreationPlan
+		}
+	}
+	// Compare remaining capacity instead of adding untrusted signed byte counts.
+	limit := v.RunnerPodResources.MemoryLimitBytes
+	if limit <= guest || limit-guest < e.HostOverheadBytes || limit-guest <= e.SafetyMarginBytes ||
+		limit-guest-e.SafetyMarginBytes < e.RuntimeOverheadBytes || limit-e.SafetyMarginBytes < e.InitPeakBytes {
+		return errDSGACreationPlan
+	}
+	// Reject accidental over-reservation as well. At least one exact bound
+	// must account for the final byte of the frozen request and limit.
+	if limit-guest != e.HostOverheadBytes && limit-guest-e.SafetyMarginBytes != e.RuntimeOverheadBytes &&
+		limit-e.SafetyMarginBytes != e.InitPeakBytes {
+		return errDSGACreationPlan
+	}
+	return nil
+}
+
+func validRunnerDigest(digest string) bool {
+	if len(digest) != 64 {
+		return false
+	}
+	nonzero := false
+	for _, ch := range digest {
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+			return false
+		}
+		nonzero = nonzero || ch != '0'
+	}
+	return nonzero
 }
