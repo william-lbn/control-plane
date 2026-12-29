@@ -36,6 +36,28 @@ type dsgaProjectDescription struct {
 	Name, DefaultBranch, Region, FlavorID string
 	PostgresVersion                       uint32
 	Bounds                                *createBounds
+	CatalogVersion                        projectCatalogVersion
+}
+
+// Bind a new project to the same regional snapshot as its preview. Resolve
+// an omitted region with the usual uniqueness rules, never by token search.
+func (d dsgaProjectDescription) selectPolicy(rows []dsgaProjectPolicy) (dsgaProjectPolicy, error) {
+	policy, err := selectDSGAFlavorFrom(rows, d.PostgresVersion, d.Region, d.FlavorID)
+	if d.CatalogVersion == "" {
+		return policy, err
+	}
+	region := d.Region
+	if region == "" {
+		if err != nil {
+			return dsgaProjectPolicy{}, err
+		}
+		region = policy.Region
+	}
+	scope := projectComputeDefaults{PostgresVersion: d.PostgresVersion, RegionID: region}
+	if scope.catalog(rows).version != string(d.CatalogVersion) {
+		return dsgaProjectPolicy{}, errComputeDefaultsChanged
+	}
+	return policy, err
 }
 
 type dsgaCreationDraft struct {
@@ -264,7 +286,13 @@ func (s *server) reserveDSGAProject(ctx context.Context, actor, org, scope, key,
 	if err := checkDSGAReservationQuota(ctx, tx, org, pl, el, false); err != nil {
 		return empty, err
 	}
-	policy, err := selectDSGAFlavorPolicy(s.kube.namespace, body.PostgresVersion, body.Region, body.FlavorID)
+	// Replay above keeps the original plan, even after a catalog rollout.
+	// Only a fresh reservation may consult the current process configuration.
+	rows, err := readDSGARuntimePolicies(s.kube.namespace)
+	if err != nil {
+		return empty, err
+	}
+	policy, err := body.selectPolicy(rows)
 	if err != nil {
 		return empty, err
 	}

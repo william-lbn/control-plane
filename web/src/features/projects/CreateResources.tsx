@@ -48,6 +48,12 @@ import {
 import type { EndpointProject } from './endpointDefaults';
 import { useEndpointDefaults } from './useEndpointDefaults';
 import { branchComputeFields } from './branchComputeFields';
+import {
+  creationReview,
+  projectCatalogFields,
+  projectCatalogRefresh,
+  replayScope,
+} from './projectCatalog';
 
 type Kind = 'project' | 'branch' | 'endpoint';
 // Some legacy inline branch requests have no catalog entry. An empty
@@ -235,7 +241,17 @@ export function CreateResource({
   const [forbidden, setForbidden] = useState(false);
   const accessDenied =
     forbidden || (kind === 'endpoint' && !canCreateEndpoint(endpointProject, projectId));
-  const [awaitingReceipt, setAwaitingReceipt] = useState(false);
+  const [pendingScope, setPendingScope] = useState<string>();
+  const awaitingReceipt = pendingScope !== undefined;
+  useEffect(() => {
+    if (!awaitingReceipt) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    globalThis.addEventListener('beforeunload', warn);
+    return () => globalThis.removeEventListener('beforeunload', warn);
+  }, [awaitingReceipt]);
   const inheriting = defaults.enabled && !override;
   const endpointRuntime = defaults.enabled ? undefined : defaultRuntime(endpointRuntimes);
   const drafts = useRef(new Map<string, Bounds>());
@@ -249,6 +265,7 @@ export function CreateResource({
   );
   const [runtimeError, setRuntimeError] = useState('');
   const [rejectedRuntime, setRejectedRuntime] = useState<PostgresRuntime>();
+  const [catalogReview, setCatalogReview] = useState<'refresh' | 'confirm' | 'confirmed'>();
   const [refreshNotice, setRefreshNotice] = useState('');
   const [runtimeRevision, setRuntimeRevision] = useState(0);
   const selectRuntime = kind === 'project' || (kind === 'endpoint' && !inheriting);
@@ -307,9 +324,22 @@ export function CreateResource({
   const withEndpoint = branchCompute.create_endpoint;
   const targetValid =
     kind === 'project' ? !!organizationId : !!projectId && (kind !== 'endpoint' || !!branchId);
+  const projectGuard =
+    kind === 'project' && selectedRuntime
+      ? projectCatalogFields(selectedRuntime, runtimes)
+      : undefined;
+  const selection = creationReview(
+    kind,
+    projectGuard,
+    defaults.enabled ? endpointFields : undefined,
+  );
+  const missingGuard = kind === 'project' && !!selectedRuntime && !projectGuard;
+  const refreshRuntime = rejectedRuntime ?? (missingGuard ? selectedRuntime : undefined);
   const sizingValid =
     targetValid &&
     !accessDenied &&
+    !missingGuard &&
+    (!catalogReview || catalogReview === 'confirmed') &&
     (defaults.enabled
       ? !!endpointFields
       : kind === 'branch'
@@ -356,10 +386,12 @@ export function CreateResource({
     requestKey.current = '';
   };
   const fieldsLocked = busy || !!operation || accessDenied || awaitingReceipt;
-  const sizingDisabled = fieldsLocked || (defaults.enabled && !defaults.ready);
+  const sizingDisabled =
+    fieldsLocked || catalogReview === 'refresh' || (defaults.enabled && !defaults.ready);
   function changeBounds(next: Bounds) {
     if (runtimeKey) drafts.current.set(runtimeKey, next);
     setBounds(next);
+    if (catalogReview === 'confirmed') setCatalogReview('confirm');
     resetKey();
   }
 
@@ -391,7 +423,7 @@ export function CreateResource({
   }
 
   async function refreshSizing() {
-    if (busy || operation || !rejectedRuntime) return;
+    if (busy || operation || awaitingReceipt || !refreshRuntime) return;
     setBusy(true);
     setRefreshNotice('正在获取可用规格…');
     const controller = new AbortController();
@@ -403,15 +435,35 @@ export function CreateResource({
       if (!mounted.current || controller.signal.aborted) return;
       const choices = publishedComputeChoices(
         capabilities,
-        kind === 'endpoint' ? rejectedRuntime : undefined,
+        kind === 'endpoint' ? refreshRuntime : undefined,
       );
-      const key = runtimeIdentity(rejectedRuntime);
+      if (kind === 'project') {
+        const review = projectCatalogRefresh(
+          refreshRuntime,
+          choices,
+          !!catalogReview && catalogReview !== 'confirmed',
+        );
+        if (review === 'retry') {
+          setRefreshNotice('暂时无法确认新的规格目录。已保留输入，请稍后重新获取。');
+          return;
+        }
+        if (review === 'confirm') {
+          setCatalogReview('confirm');
+          resetKey();
+        }
+      }
+      const key = runtimeIdentity(refreshRuntime);
       const current = choices.find(
-        (item) => runtimeIdentity(item) === key && canCreateRuntime(item),
+        (item) =>
+          item.postgres_version === refreshRuntime.postgres_version &&
+          item.region_id === refreshRuntime.region_id &&
+          item.flavor_id === refreshRuntime.flavor_id &&
+          canCreateRuntime(item),
       );
       setRuntimes(choices);
       setError('');
       if (!current) {
+        setRejectedRuntime(refreshRuntime);
         setRuntimeKey('');
         setRefreshNotice('原规格当前不可用，请选择其他可用规格或稍后重新获取。');
         return;
@@ -503,6 +555,7 @@ export function CreateResource({
             region_id: selectedRuntime!.region_id,
             postgres_version: selectedRuntime!.postgres_version,
             ...(selectedRuntime!.flavor_id ? { flavor_id: selectedRuntime!.flavor_id } : {}),
+            ...selection,
             password,
             autoscaling: computeRequest(bounds),
           }
@@ -534,13 +587,18 @@ export function CreateResource({
               type: endpointType,
               ...(endpointType === 'read_write' ? { password } : {}),
               ...(defaults.enabled
-                ? endpointFields
+                ? selection
                 : {
                     ...(selectedRuntime?.flavor_id ? { flavor_id: selectedRuntime.flavor_id } : {}),
                     autoscaling: computeRequest(bounds),
                   }),
             };
+    const scope = replayScope(path, selection);
     try {
+      if (awaitingReceipt && (!requestKey.current || scope !== pendingScope)) {
+        setError('当前项目或目录已变化，无法按原参数重试。请查看操作记录。');
+        return;
+      }
       if (!requestKey.current) requestKey.current = newRequestKey();
       const accepted = await api<{
         resource: { id: string; project_id?: string };
@@ -555,8 +613,10 @@ export function CreateResource({
         },
         body: JSON.stringify(body),
       });
+      if (!accepted?.resource?.id || !accepted.operation?.id)
+        throw new Error('未收到完整的创建回执。请先查看操作记录。');
       received = true;
-      setAwaitingReceipt(false);
+      setPendingScope(undefined);
       setPassword('');
       setResourceId(accepted.resource.id);
       setOperationProject(accepted.resource.project_id || accepted.resource.id);
@@ -568,16 +628,35 @@ export function CreateResource({
       );
     } catch (reason) {
       if (!mounted.current) return;
-      if (!received && defaults.enabled) {
-        if (!(reason instanceof ApiError) || reason.status >= 500 || reason.status === 408) {
-          setAwaitingReceipt(true);
-        } else if (reason.status === 403 || reason.status === 401) {
+      const guarded = kind === 'project' && selection?.catalog_version;
+      if (
+        !received &&
+        !!requestKey.current &&
+        kind !== 'branch' &&
+        (!(reason instanceof ApiError) || reason.status >= 500 || reason.status === 408)
+      ) {
+        setPendingScope(scope);
+      } else if (
+        !received &&
+        guarded &&
+        reason instanceof ApiError &&
+        reason.status === 409 &&
+        reason.code === 'compute_defaults_changed'
+      ) {
+        setPendingScope(undefined);
+        setCatalogReview('refresh');
+        setRejectedRuntime(selectedRuntime);
+        setError('规格目录已更新。已保留输入，请重新获取可用规格并确认。');
+        return;
+      } else if (!received && defaults.enabled && reason instanceof ApiError) {
+        if (reason.status === 403 || reason.status === 401) {
           setForbidden(true);
         } else if (!awaitingReceipt && [409, 412, 422].includes(reason.status)) {
           defaults.invalidate();
         }
       } else if (
         !received &&
+        !awaitingReceipt &&
         selectRuntime &&
         reason instanceof ApiError &&
         reason.status === 422 &&
@@ -588,6 +667,18 @@ export function CreateResource({
     } finally {
       if (mounted.current) setBusy(false);
     }
+  }
+
+  function requestClose() {
+    if (busy) return;
+    if (
+      awaitingReceipt &&
+      !globalThis.confirm(
+        '尚未确认创建结果。关闭后会丢失本次请求编号和输入。请先查看操作记录，避免重复创建。确认关闭？',
+      )
+    )
+      return;
+    onClose();
   }
 
   async function retry() {
@@ -624,7 +715,7 @@ export function CreateResource({
       className="modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
+        if (event.target === event.currentTarget && !awaitingReceipt) requestClose();
       }}
     >
       <section
@@ -641,7 +732,7 @@ export function CreateResource({
           <button
             className="icon-button"
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             disabled={busy}
             aria-label="关闭创建窗口"
           >
@@ -729,14 +820,17 @@ export function CreateResource({
                   if (!value || !canCreateRuntime(value)) return;
                   const key = runtimeIdentity(value);
                   setRuntimeKey(key);
+                  if (catalogReview === 'confirmed') setCatalogReview('confirm');
                   if (rejectedRuntime) setError('');
                   setRejectedRuntime(undefined);
                   setRefreshNotice('');
                   setBounds(
                     drafts.current.get(key) ??
-                      (defaults.preview?.runtime === value
-                        ? computeRequest(defaults.preview.value.autoscaling)
-                        : defaultBirthBounds(value)),
+                      (catalogReview
+                        ? bounds
+                        : defaults.preview?.runtime === value
+                          ? computeRequest(defaults.preview.value.autoscaling)
+                          : defaultBirthBounds(value)),
                   );
                   resetKey();
                 }}
@@ -760,6 +854,9 @@ export function CreateResource({
                 ))}
               </select>
               {runtimeError && <span role="alert">{runtimeError}</span>}
+              {missingGuard && (
+                <span role="alert">暂时无法核对规格目录版本。已保留输入，请重新获取可用规格。</span>
+              )}
             </label>
           )}
           {kind !== 'endpoint' && (
@@ -768,6 +865,7 @@ export function CreateResource({
               <input
                 required
                 maxLength={kind === 'project' ? 64 : 63}
+                disabled={kind === 'project' && fieldsLocked}
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -783,6 +881,7 @@ export function CreateResource({
               <input
                 required
                 maxLength={63}
+                disabled={fieldsLocked}
                 value={defaultBranch}
                 onChange={(e) => {
                   setDefaultBranch(e.target.value);
@@ -1134,6 +1233,7 @@ export function CreateResource({
                     const key = runtimeIdentity(row);
                     drafts.current.set(key, computeRequest(bounds));
                     setRuntimeKey(key);
+                    if (catalogReview === 'confirmed') setCatalogReview('confirm');
                     setBounds(computeRequest(bounds));
                     setRejectedRuntime(undefined);
                     setError('');
@@ -1198,12 +1298,26 @@ export function CreateResource({
                 )}
               </div>
             )}
+          {catalogReview && catalogReview !== 'refresh' && selectedRuntime && (
+            <label className="create-field">
+              <input
+                type="checkbox"
+                checked={catalogReview === 'confirmed'}
+                disabled={fieldsLocked}
+                onChange={(event) =>
+                  setCatalogReview(event.target.checked ? 'confirmed' : 'confirm')
+                }
+              />
+              我已确认更新后的规格
+            </label>
+          )}
           <div className="create-actions">
-            <button className="button" type="button" onClick={onClose} disabled={busy}>
+            <button className="button" type="button" onClick={requestClose} disabled={busy}>
               关闭
             </button>
             <button
               className="button primary"
+              data-catalog-version={selection?.catalog_version}
               disabled={
                 busy ||
                 !!operation ||
@@ -1259,7 +1373,7 @@ export function CreateResource({
           </p>
         )}
         {refreshNotice && <p role="status">{refreshNotice}</p>}
-        {rejectedRuntime && !operation && (
+        {refreshRuntime && !operation && !awaitingReceipt && (
           <button className="button" type="button" onClick={refreshSizing} disabled={busy}>
             重新获取可用规格
           </button>

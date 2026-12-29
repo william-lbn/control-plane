@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Neon Self-hosted Control API",
-    "version": "0.98.0",
+    "version": "0.99.0",
     "description": "Implemented self-hosted control API. M2 creation is enabled only when capability discovery reports its driver ready; unsupported SaaS Backend services remain disabled."
   },
   "servers": [
@@ -968,6 +968,11 @@
             "maxLength": 48,
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
             "description": "Optional configured DSGA compute flavor ID for the selected major and region. Omit to use the catalog default."
+          },
+          "catalog_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "For managed PostgreSQL 17/18, send the selected runtime or flavor token when project_catalog_guard is true. A stale catalog fails with HTTP 409 compute_defaults_changed before a new reservation. Omission preserves legacy selection. PostgreSQL 16 rejects this field."
           }
         }
       },
@@ -11341,6 +11346,10 @@
             "pattern": "^[0-9a-f]{64}$",
             "description": "DSGA catalog token shared by the runtime, its regional flavors and GET compute-defaults."
           },
+          "project_catalog_guard": {
+            "const": true,
+            "description": "The server accepts catalog_version in CreateProject. Older servers may publish a token only for endpoint and project default operations."
+          },
           "vm_size_options": {
             "type": "array",
             "uniqueItems": true,
@@ -11789,6 +11798,7 @@
           "Catalog"
         ],
         "summary": "Create managed project, root branch and writer Endpoint",
+        "description": "A guarded selection covers the current PostgreSQL major and region. If the catalog changes, refresh capabilities and confirm a new selection with a new idempotency key. For an uncertain response, retry with the same key and unchanged body. An existing reservation or accepted operation retains its original plan.",
         "parameters": [
           {
             "name": "org",

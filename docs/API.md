@@ -1,7 +1,7 @@
 # 实际 API 合同
 
 OpenAPI 3 合同的权威源是 [openapi-v1.json](../contracts/openapi-v1.json)。
-版本 0.98.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
+版本 0.99.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
 运行 Swagger 位于 `/api/docs`，JSON 位于 `/api/openapi.json`。
 本合同是自托管 `/api/v1`，不声称兼容 Neon SaaS `/api/v2`。
 
@@ -10,6 +10,12 @@ OpenAPI 3 合同的权威源是 [openapi-v1.json](../contracts/openapi-v1.json)�
 登录后读取 `GET /api/v1/capabilities`。仅在 `cluster_id_source=site_name` 时将 `cluster_id` 显示为站点名。标准安装取自站点配置的 `name`，独立 Helm 安装可用 `api.publicSiteName` 显式配置。托管站点未配置时返回空串和 `unconfigured`。旧版非托管 PG16 保留原区域值和 `legacy_region`。旧服务缺少来源字段时，控制台只显示可读取的版本目录。站点名只供展示，集群校验和租户授权仍使用各自的原始凭据与身份。
 
 创建托管项目时，按 `postgres_runtimes` 或 `compute_flavors` 中允许创建的版本和规格选择 `region_id`。省略区域时必须能唯一匹配。已有项目仍使用项目记录中的区域和 PostgreSQL 版本。
+
+新建 PostgreSQL 17 或 18 项目时，控制台要求所选行声明 `project_catalog_guard=true`，并在创建正文中提交该行的 `catalog_version`。它覆盖同一 PostgreSQL 大版本和区域的完整规格策略。即使规格名称、CPU 和内存范围未变，更换运行镜像等策略变化也会使旧版本失效。滚动升级期间旧服务可能只为项目默认值和 Endpoint 提供版本号。控制台会保留已填内容，等重新获取的目录支持项目版本校验后再提交。原 PostgreSQL 16 VM 不接受此字段。省略字段的旧客户端继续按服务端当前策略选取。
+
+收到 `409 compute_defaults_changed` 时，新请求尚未保留资源。重新获取可用规格，经用户核对后用新请求编号提交。若结果未确认，须沿用原 `Idempotency-Key` 和完整原正文查询或重试。已保留的计划与已受理的操作继续按原选择恢复。更换目录版本不能复用同一已登记的请求编号。
+
+项目和 Endpoint 的提交按钮通过只读属性 `data-catalog-version` 展示将要提交的目录版本。不带版本的请求省略该属性。请求结果未确认时，请保留当前窗口。关闭后页面不会保存密码或请求编号，重新填写前先核对操作记录。
 
 能力摘要用于选择新建操作。创建项目和新增计算要求有开放的运行规格，独立分支可以不带计算。`neonvm_autoscaling` 仅表示存在可选的内存伸缩区间，`vm_scale_to_zero` 仅表示有规格允许配置空闲暂停。每次仍需核对版本、地域、权限、配额和现场余量，不能用这些字段证明实例已启动、完成伸缩或已具备 SQL 首连唤醒。
 

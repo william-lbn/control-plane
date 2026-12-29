@@ -123,6 +123,8 @@ export type PostgresRuntime = {
   vm_size_options?: ComputeBounds[];
   lifecycle_capability?: LifecycleCapability;
   catalog_version?: string;
+  /** Only these servers accept catalog_version on a new project. */
+  project_catalog_guard?: true;
   /** Allocatable CPU quantum in millicores. Not a preset or a reservation. */
   cpu_step_milli?: number;
   fixed_cpu_only?: boolean;

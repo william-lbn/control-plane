@@ -41,7 +41,10 @@ func (s *server) createDSGAProject(w http.ResponseWriter, r *http.Request, body 
 	if s.replayCreate(w, r, key, hash, "", "project") {
 		return
 	}
-	reservation, err := s.reserveDSGAProject(r.Context(), actor, org, scope, key, hash, dsgaProjectDescription{Name: body.Name, DefaultBranch: body.DefaultBranchName, Region: body.RegionID, FlavorID: body.FlavorID, PostgresVersion: uint32(body.PostgresVersion), Bounds: body.Autoscaling})
+	reservation, err := s.reserveDSGAProject(r.Context(), actor, org, scope, key, hash, dsgaProjectDescription{
+		Name: body.Name, DefaultBranch: body.DefaultBranchName, Region: body.RegionID, FlavorID: body.FlavorID,
+		PostgresVersion: uint32(body.PostgresVersion), Bounds: body.Autoscaling, CatalogVersion: body.CatalogVersion,
+	})
 	if err != nil {
 		s.dsgaCreationFailure(w, r, err)
 		return

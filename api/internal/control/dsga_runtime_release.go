@@ -131,6 +131,7 @@ type postgresRuntimeOption struct {
 	VMSizeOptions       []createBounds      `json:"vm_size_options,omitempty"`
 	LifecycleCapability lifecycleCapability `json:"lifecycle_capability"`
 	CatalogVersion      string              `json:"catalog_version,omitempty"`
+	ProjectCatalogGuard bool                `json:"project_catalog_guard,omitempty"`
 	FixedCPUOnly        bool                `json:"fixed_cpu_only,omitempty"`
 	DefaultBounds       *createBounds       `json:"default_bounds,omitempty"`
 	PostgresVersion     uint32              `json:"postgres_version"`
@@ -187,6 +188,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 			versions[key] = defaults.catalog(policies).version
 		}
 		option.CatalogVersion = versions[key]
+		option.ProjectCatalogGuard = true
 		option.LifecycleCapability = s.birthIdleCapability(p.Creation)
 		if p.ComputeSizing != nil {
 			initial := p.initialBounds()

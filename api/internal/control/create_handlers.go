@@ -260,14 +260,28 @@ func creationPayload(projectID, branchID, endpointID, tenantID, timelineID strin
 		TenantID: tenantID, TimelineID: timelineID, MinCPU: b.MinCPU, MaxCPU: b.MaxCPU, MinMem: b.MinMem, MaxMem: b.MaxMem}
 }
 
+// Only omission preserves the legacy request. Empty, null or malformed
+// preconditions must not silently become unguarded project creations.
+type projectCatalogVersion string
+
+func (version *projectCatalogVersion) UnmarshalJSON(raw []byte) error {
+	var token string
+	if json.Unmarshal(raw, &token) != nil || !computeCatalogToken.MatchString(token) {
+		return errComputeDefaultsInvalid
+	}
+	*version = projectCatalogVersion(token)
+	return nil
+}
+
 type projectCreateRequest struct {
-	Name              string        `json:"name"`
-	Password          string        `json:"password"`
-	DefaultBranchName string        `json:"default_branch_name"`
-	RegionID          string        `json:"region_id"`
-	FlavorID          string        `json:"flavor_id,omitempty"`
-	PostgresVersion   int           `json:"postgres_version"`
-	Autoscaling       *createBounds `json:"autoscaling"`
+	Name              string                `json:"name"`
+	Password          string                `json:"password"`
+	DefaultBranchName string                `json:"default_branch_name"`
+	RegionID          string                `json:"region_id"`
+	FlavorID          string                `json:"flavor_id,omitempty"`
+	PostgresVersion   int                   `json:"postgres_version"`
+	Autoscaling       *createBounds         `json:"autoscaling"`
+	CatalogVersion    projectCatalogVersion `json:"catalog_version,omitempty"`
 }
 
 func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +312,7 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	managed := managedProjectCreation()
 	bounds := defaults(body.Autoscaling)
 	if !validName(body.Name, 64) || !validName(body.DefaultBranchName, 63) || body.RegionID != "rke2-lab" ||
-		body.PostgresVersion != 16 || body.FlavorID != "" || !bounds.valid() || len(body.Password) < 12 || len(body.Password) > 256 {
+		body.PostgresVersion != 16 || body.FlavorID != "" || body.CatalogVersion != "" || !bounds.valid() || len(body.Password) < 12 || len(body.Password) > 256 {
 		if managed {
 			s.dsgaCreationFailure(w, r, errDSGARuntimeUnavailable)
 			return
