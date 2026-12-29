@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/william-lbn/control-plane/api/internal/functions"
 	"github.com/william-lbn/control-plane/api/internal/triggers"
 )
@@ -16,13 +17,15 @@ import (
 // Snapshots contain routing metadata only. Customer bodies, credentials, URLs,
 // headers and environment are never persisted in the occurrence queue.
 type functionTriggerSnapshot struct {
-	ID        string              `json:"id"`
-	Name      string              `json:"name"`
-	Slug      string              `json:"slug"`
-	Path      string              `json:"path"`
-	Type      string              `json:"type,omitempty"`
-	LogicalID string              `json:"logical_invocation_id,omitempty"`
-	Object    *storageCreatedData `json:"object,omitempty"`
+	PrivatePolicy     int64               `json:"private_policy_revision,omitempty"`
+	PrivateDeployment string              `json:"private_deployment_id,omitempty"`
+	ID                string              `json:"id"`
+	Name              string              `json:"name"`
+	Slug              string              `json:"slug"`
+	Path              string              `json:"path"`
+	Type              string              `json:"type,omitempty"`
+	LogicalID         string              `json:"logical_invocation_id,omitempty"`
+	Object            *storageCreatedData `json:"object,omitempty"`
 }
 type functionTriggerRun struct {
 	ID, Trigger, Project, Branch, Function, Actor, Owner string
@@ -60,6 +63,9 @@ func (s *server) enqueueFunctionSchedules(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if private, err := lockObjectMode(ctx, tx, false); err != nil || private {
+		return errObjectModeDrain
+	}
 	var now time.Time
 	if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
@@ -152,6 +158,11 @@ func (s *server) runFunctionTriggerDispatcher(ctx context.Context) {
 	}
 }
 
+func expireTriggerLeases(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `UPDATE function_trigger_invocations SET state='outcome_unknown',error_code='dispatch_lease_expired',finished_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL WHERE state='dispatching' AND lease_expires_at<clock_timestamp()`)
+	return err
+}
+
 func (s *server) claimFunctionTrigger(ctx context.Context) (*functionTriggerRun, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -160,7 +171,11 @@ func (s *server) claimFunctionTrigger(ctx context.Context) (*functionTriggerRun,
 	defer tx.Rollback(ctx)
 	// A crash can occur on either side of network dispatch. Never infer that an
 	// expired owner's call did not execute. Its durable record remains unknown.
-	_, err = tx.Exec(ctx, `UPDATE function_trigger_invocations SET state='outcome_unknown',error_code='dispatch_lease_expired',finished_at=clock_timestamp(),lease_owner=NULL,lease_expires_at=NULL WHERE state='dispatching' AND lease_expires_at<clock_timestamp()`)
+	private, err := lockObjectMode(ctx, tx, false)
+	if err != nil {
+		return nil, err
+	}
+	err = expireTriggerLeases(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -170,12 +185,21 @@ func (s *server) claimFunctionTrigger(ctx context.Context) (*functionTriggerRun,
 		allowed = append(allowed, "schedule")
 	}
 	if s.functionObjectEventsEnabled() {
+		// Even restored queued retries must reach an explicit terminal
+		// receipt. Do not consume retry slots or rewrite an existing lease.
+		_, err = tx.Exec(ctx, `UPDATE function_trigger_invocations SET state='failed',finished_at=clock_timestamp(),error_code='object_delivery_mode_changed'
+ WHERE state='queued' AND object_event_id IS NOT NULL AND ((snapshot ? 'private_deployment_id')<>$1
+ OR (snapshot ? 'private_policy_revision')<>$1)`, private)
+		if err != nil {
+			return nil, err
+		}
 		allowed = append(allowed, "storage_object_created")
 	}
 	var raw []byte
-	err = tx.QueryRow(ctx, `WITH candidate AS (SELECT id FROM function_trigger_invocations WHERE state='queued' AND next_attempt_at<=clock_timestamp() AND attempts<3 AND COALESCE(snapshot->>'type','schedule')=ANY($2) ORDER BY next_attempt_at,admitted_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+	err = tx.QueryRow(ctx, `WITH candidate AS (SELECT id FROM function_trigger_invocations WHERE state='queued' AND next_attempt_at<=clock_timestamp() AND attempts<3 AND COALESCE(snapshot->>'type','schedule')=ANY($2)
+ AND (object_event_id IS NULL OR (snapshot ? 'private_deployment_id')=$3) ORDER BY next_attempt_at,admitted_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
  UPDATE function_trigger_invocations i SET state='dispatching',attempts=attempts+1,lease_owner=$1,lease_expires_at=clock_timestamp()+interval '300 seconds',started_at=COALESCE(started_at,clock_timestamp())
- FROM candidate c WHERE i.id=c.id RETURNING i.id,i.trigger_id,i.project_id,i.branch_id,i.function_id,i.actor_id,i.trigger_generation,i.scheduled_at,i.snapshot,i.attempts,COALESCE(i.object_event_id,''),COALESCE(i.parent_invocation_id,'')`, run.Owner, allowed).Scan(&run.ID, &run.Trigger, &run.Project, &run.Branch, &run.Function, &run.Actor, &run.Generation, &run.Scheduled, &raw, &run.Attempts, &run.ObjectEvent, &run.Parent)
+ FROM candidate c WHERE i.id=c.id RETURNING i.id,i.trigger_id,i.project_id,i.branch_id,i.function_id,i.actor_id,i.trigger_generation,i.scheduled_at,i.snapshot,i.attempts,COALESCE(i.object_event_id,''),COALESCE(i.parent_invocation_id,'')`, run.Owner, allowed, private).Scan(&run.ID, &run.Trigger, &run.Project, &run.Branch, &run.Function, &run.Actor, &run.Generation, &run.Scheduled, &raw, &run.Attempts, &run.ObjectEvent, &run.Parent)
 	if isNoRows(err) {
 		return nil, tx.Commit(ctx)
 	}
@@ -189,10 +213,10 @@ func (s *server) claimFunctionTrigger(ctx context.Context) (*functionTriggerRun,
 		return nil, errors.New("invalid durable trigger snapshot")
 	}
 	if run.Snapshot.Type == "storage_object_created" {
-		if !storageEventIDPattern.MatchString(run.ObjectEvent) || run.Snapshot.Object == nil || !functions.ValidTriggerInvocationID(run.Snapshot.LogicalID) || (run.Parent == "" && run.ID != run.Snapshot.LogicalID) || (run.Parent != "" && run.Parent != run.Snapshot.LogicalID) || !storageBucketName.MatchString(run.Snapshot.Object.Bucket) || !validStorageKey(run.Snapshot.Object.Key) {
+		if !matchesObjectMode(private, run.Snapshot.PrivateDeployment, run.Snapshot.PrivatePolicy) || !storageEventIDPattern.MatchString(run.ObjectEvent) || run.Snapshot.Object == nil || !functions.ValidTriggerInvocationID(run.Snapshot.LogicalID) || (run.Parent == "" && run.ID != run.Snapshot.LogicalID) || (run.Parent != "" && run.Parent != run.Snapshot.LogicalID) || !storageBucketName.MatchString(run.Snapshot.Object.Bucket) || !validStorageKey(run.Snapshot.Object.Key) {
 			return nil, errors.New("invalid durable object occurrence")
 		}
-	} else if run.ObjectEvent != "" || run.Parent != "" || run.Snapshot.Object != nil || run.Snapshot.LogicalID != "" {
+	} else if run.Snapshot.PrivatePolicy != 0 || run.Snapshot.PrivateDeployment != "" || run.ObjectEvent != "" || run.Parent != "" || run.Snapshot.Object != nil || run.Snapshot.LogicalID != "" {
 		return nil, errors.New("invalid durable schedule occurrence")
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -231,16 +255,23 @@ func (s *server) dispatchFunctionTrigger(ctx context.Context, run functionTrigge
 		fail("skipped", "actor_authorization_revoked", false)
 		return
 	}
-	identity, err := s.functionHTTPIdentity(ctx, run.Branch, run.Snapshot.Slug)
+	snapshot := run.Snapshot
+	readTarget := func() (functionHTTPIdentity, error) {
+		return readTriggerIdentity(ctx, s.db, run.Branch, snapshot.Slug, snapshot.Type, snapshot.PrivateDeployment, snapshot.PrivatePolicy)
+	}
+	identity, err := readTarget()
 	if err != nil || identity.ID != run.Function {
 		fail("skipped", "target_authorization_unavailable", false)
 		return
 	}
-	// Prevent waking a different function after a future slug replacement.
-	identity, err = s.awaitFunctionIdentity(ctx, run.Branch, run.Snapshot.Slug, run.Function)
-	if err != nil {
-		fail("failed", "target_not_ready", true)
-		return
+	// Only a public policy can authorize automatic wake. Private targets
+	// must already be active at their admitted deployment.
+	if snapshot.PrivateDeployment == "" {
+		identity, err = s.awaitFunctionIdentity(ctx, run.Branch, snapshot.Slug, run.Function)
+		if err != nil {
+			fail("failed", "target_not_ready", true)
+			return
+		}
 	}
 	if identity.ID != run.Function {
 		fail("skipped", "target_identity_changed", false)
@@ -252,13 +283,13 @@ func (s *server) dispatchFunctionTrigger(ctx context.Context, run functionTrigge
 		return
 	}
 	defer release()
-	identity, err = s.functionHTTPIdentity(ctx, run.Branch, run.Snapshot.Slug)
+	identity, err = readTarget()
 	if err != nil || identity.ID != run.Function || identity.State != "active" {
 		fail("skipped", "target_admission_changed", false)
 		return
 	}
 	runtime, err := s.loadPublishedFunction(ctx, run.Project, run.Branch, run.Snapshot.Slug)
-	if err != nil || runtime.target.FunctionID != run.Function {
+	if err != nil || runtime.target.FunctionID != run.Function || (snapshot.PrivateDeployment != "" && runtime.target.DeploymentID != snapshot.PrivateDeployment) {
 		fail("failed", "target_runtime_unavailable", true)
 		return
 	}
@@ -282,6 +313,15 @@ func (s *server) dispatchFunctionTrigger(ctx context.Context, run functionTrigge
 		fail("skipped", "actor_authorization_revoked", false)
 		return
 	}
+	origin := functionPublicOrigin()
+	if snapshot.PrivateDeployment != "" {
+		current, e := readTarget()
+		if e != nil || current.ID != run.Function || current.Version != runtime.version || current.Actor != identity.Actor {
+			fail("skipped", "target_admission_changed", false)
+			return
+		}
+		origin = privateObjectOrigin
+	}
 	logical, channel, requestIDValue := run.ID, "schedule", run.ID
 	typeName := "schedule"
 	data := record{"scheduled_at": run.Scheduled.UTC()}
@@ -293,7 +333,7 @@ func (s *server) dispatchFunctionTrigger(ctx context.Context, run functionTrigge
 		data = record{"bucket_name": run.Snapshot.Object.Bucket, "object_key": run.Snapshot.Object.Key, "sha256": run.Snapshot.Object.SHA256, "size": run.Snapshot.Object.Size, "event_id": run.ObjectEvent}
 	}
 	body, _ := json.Marshal(record{"version": 1, "invocation_id": logical, "trigger": record{"type": typeName, "id": run.Trigger, "name": run.Snapshot.Name}, "data": data})
-	invocation := functions.Invocation{BootID: runtime.bootID, Generation: runtime.target.Generation, Method: http.MethodPost, URL: functionPublicOrigin() + "/functions/v1/" + run.Branch + "/" + run.Snapshot.Slug + run.Snapshot.Path, Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: body, TriggerInvocationID: logical}
+	invocation := functions.Invocation{BootID: runtime.bootID, Generation: runtime.target.Generation, Method: http.MethodPost, URL: origin + "/functions/v1/" + run.Branch + "/" + run.Snapshot.Slug + run.Snapshot.Path, Headers: map[string][]string{"Content-Type": {"application/json"}}, Body: body, TriggerInvocationID: logical}
 	if !functions.ValidateInvocation(runtime.instance.Scope, invocation) {
 		fail("failed", "trigger_envelope_rejected", false)
 		return

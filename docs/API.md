@@ -1,9 +1,19 @@
 # 实际 API 合同
 
 OpenAPI 3 合同的权威源是 [openapi-v1.json](../contracts/openapi-v1.json)。
-版本 0.96.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
+版本 0.98.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
 运行 Swagger 位于 `/api/docs`，JSON 位于 `/api/openapi.json`。
 本合同是自托管 `/api/v1`，不声称兼容 Neon SaaS `/api/v2`。
+
+非托管 VM 的 `memory_scaling=vm` 时，`bounds` 是初始选值。创建项目、分支附带计算和新增端点可从 `vm_size_options` 选取一个完整的 CPU 与内存组合，或精确填写相同的值。空列表表示不可创建。老服务未给出列表时允许填写并由服务端校验。托管 DSGA 仍按已发布的规格、CPU 步长和内存组合校验，不使用 VM 兼容选项。任何页面选择都不能替代提交时的权限与容量检查。
+
+登录后读取 `GET /api/v1/capabilities`。仅在 `cluster_id_source=site_name` 时将 `cluster_id` 显示为站点名。标准安装取自站点配置的 `name`，独立 Helm 安装可用 `api.publicSiteName` 显式配置。托管站点未配置时返回空串和 `unconfigured`。旧版非托管 PG16 保留原区域值和 `legacy_region`。旧服务缺少来源字段时，控制台只显示可读取的版本目录。站点名只供展示，集群校验和租户授权仍使用各自的原始凭据与身份。
+
+创建托管项目时，按 `postgres_runtimes` 或 `compute_flavors` 中允许创建的版本和规格选择 `region_id`。省略区域时必须能唯一匹配。已有项目仍使用项目记录中的区域和 PostgreSQL 版本。
+
+能力摘要用于选择新建操作。创建项目和新增计算要求有开放的运行规格，独立分支可以不带计算。`neonvm_autoscaling` 仅表示存在可选的内存伸缩区间，`vm_scale_to_zero` 仅表示有规格允许配置空闲暂停。每次仍需核对版本、地域、权限、配额和现场余量，不能用这些字段证明实例已启动、完成伸缩或已具备 SQL 首连唤醒。
+
+普通页 Runtime 1 的新规格若声明 `fixed_cpu_only=true`，用户从发布范围选择本次 CPU，提交相等的 CPU 上下限。内存可选固定值或受支持的伸缩上下限。Pod 的 CPU 请求与上限相等，含平台预留，不能用它代替 Guest 实得配额。原版本 VM 按原记录管理。变更项目默认值不影响已创建、已暂停或已受理的实例。
 
 ## 1. 请求边界
 

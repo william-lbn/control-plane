@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { api, ApiError, route } from './api';
 import type { Capabilities, User, Organization, Page, Project } from './api';
 import { short } from './shared/ui';
+import { runtimeLabels } from './shared/runtimeLabels';
 import { Projects, ProjectWorkspace } from './features/projects/Projects';
 import { Organizations } from './features/identity/Organizations';
 import { ConsoleSSOLogin, ConsoleSSOMFA } from './features/identity/ConsoleSSO';
@@ -42,10 +43,17 @@ function App() {
       .catch(() => setUser(null));
   }, []);
   useEffect(() => {
-    if (user)
-      api<Capabilities>('/api/v1/capabilities')
-        .then(setCapabilities)
-        .catch(() => setCapabilities(null));
+    setCapabilities(null);
+    if (!user) return;
+    const request = new AbortController();
+    api<Capabilities>('/api/v1/capabilities', { signal: request.signal, cache: 'no-store' })
+      .then((data) => {
+        if (!request.signal.aborted) setCapabilities(data);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setCapabilities(null);
+      });
+    return () => request.abort();
   }, [user]);
   useEffect(() => {
     setProviderCapabilities(null);
@@ -104,6 +112,7 @@ function App() {
   if (parts[0] === 'sso-mfa') return <ConsoleSSOMFA />;
   if (user === undefined) return <div className="boot">正在连接控制面…</div>;
   if (!user) return parts[0] === 'signup' ? <Signup /> : <Login onLogin={setUser} />;
+  const { site, versions } = runtimeLabels(capabilities);
   const page = parts[2] || 'overview';
   const branchId = page === 'branches' ? parts[3] : undefined;
   const organization = organizations.find((item) => item.id === organizationId) || null;
@@ -268,9 +277,11 @@ function App() {
             </>
           )}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="cluster-dot" /> rke2-lab <span>· PG 16</span>
-        </div>
+        {versions && (
+          <div className="sidebar-bottom">
+            PostgreSQL 目录 <span>{versions}</span>
+          </div>
+        )}
       </aside>
       <div className="main-wrap">
         <header className="topbar">
@@ -284,7 +295,11 @@ function App() {
             )}
           </div>
           <div className="top-actions">
-            <span className="environment">● LAB ENVIRONMENT</span>
+            {site && (
+              <span className="environment" title={site}>
+                站点 · {short(site)}
+              </span>
+            )}
             <div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div>
             <button
               className="text-button"
@@ -461,7 +476,7 @@ function Login({ onLogin }: { onLogin: (user: User) => void }) {
             <summary>组织单点登录</summary>
             <ConsoleSSOLogin />
           </details>
-          <small>当前为受控实验环境。生产版身份与权限仍在实施中。</small>
+          <small>请使用本站账号登录。已启用双重验证时，请同时输入验证码或恢复码。</small>
         </div>
       </div>
     </div>

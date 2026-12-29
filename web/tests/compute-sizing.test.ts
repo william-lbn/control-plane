@@ -159,8 +159,8 @@ test('the summary reports the selected CPU and memory ranges independently', () 
   assert.equal(sizingSummary(envelope), '自动伸缩 · 0.5–4 vCPU / 1–8 GiB');
   const cpuOnly = { ...envelope, min_memory_mib: 8192 };
   const memoryOnly = { ...envelope, max_cpu_milli: 500 };
-  assert.equal(sizingSummary(cpuOnly), '自动伸缩 · 0.5–4 vCPU / 8 GiB');
-  assert.equal(sizingSummary(memoryOnly), '自动伸缩 · 0.5 vCPU / 1–8 GiB');
+  assert.equal(sizingSummary(cpuOnly), '自动伸缩（仅 CPU） · 0.5–4 vCPU / 8 GiB');
+  assert.equal(sizingSummary(memoryOnly), '自动伸缩（仅内存） · 0.5 vCPU / 1–8 GiB');
 });
 
 test('a fixed memory catalog can expose a fixed machine or an adjustable CPU', () => {

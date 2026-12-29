@@ -111,6 +111,8 @@ func TestStorageGatewayRestrictedMetadataRole(t *testing.T) {
 		"REVOKE UPDATE(egress_bytes) ON storage_gateway_requests FROM ",
 		"REVOKE UPDATE(observed_bytes) ON storage_gateway_days FROM ",
 		"REVOKE SELECT(disabled) ON users FROM ",
+		"REVOKE SELECT ON function_object_event_mode FROM ",
+		"REVOKE SELECT ON function_private_object_targets FROM ",
 		"REVOKE INSERT(request_id) ON audit_events FROM ",
 		"REVOKE UPDATE(generation) ON storage_event_branches FROM ",
 		"REVOKE EXECUTE ON FUNCTION storage_gateway_lock_project(text,text) FROM ",
@@ -149,6 +151,12 @@ func TestStorageGatewayRestrictedMetadataRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	if private, err := lockObjectMode(ctx, tx, true); err != nil || private {
+		t.Fatal("restricted capture mode unavailable", err)
+	}
+	if _, err = tx.Exec(ctx, `SELECT trigger_id,policy_revision FROM function_private_object_targets WHERE false`); err != nil {
+		t.Fatal("restricted target eligibility unavailable", err)
+	}
 	var id, ep string
 	var generation int64
 	var spec []byte

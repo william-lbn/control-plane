@@ -4,7 +4,12 @@ import { open, lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { BrowserContext, TestInfo } from '@playwright/test';
 import { branchScope, hash, type OrderFixture } from './retained-order';
-import type { IdlePolicy, LifecycleCapability, PostgresRuntime } from '../src/api';
+import type {
+  IdlePolicy,
+  LifecycleCapability,
+  MemoryBirthRange,
+  PostgresRuntime,
+} from '../src/api';
 import type { DefaultSelection, ProjectComputeDefaults } from '../src/api/projectDefaults';
 
 export type Fixture = Pick<
@@ -30,6 +35,7 @@ export type Catalog = Map<
     max: number;
     floor: number;
     cpu_step_milli: number;
+    memoryOnly?: MemoryBirthRange[];
     lifecycle_capability: LifecycleCapability;
   }
 >;
@@ -126,6 +132,7 @@ function selectedRuntime(options: PostgresRuntime[], d: Snapshot, item: DefaultS
   );
   assert(typeof q === 'number' && positive(q) && positive(r.memory_slot_mib));
   const floor = r.min_selectable_max_cpu_milli ?? lim.max_cpu_milli;
+  const memoryOnly = r.fixed_cpu_only === true && r.memory_scaling === 'vm_and_postgres';
   assert(
     fields.every((k) => positive(lim[k])) &&
       positive(floor) &&
@@ -141,6 +148,39 @@ function selectedRuntime(options: PostgresRuntime[], d: Snapshot, item: DefaultS
       b.max_cpu_milli % q === 0 &&
       (!r.fixed_cpu_only || b.min_cpu_milli === b.max_cpu_milli),
   );
+  if (memoryOnly) {
+    const defaults = r.default_bounds;
+    const pairs = r.memory_birth_ranges;
+    assert(
+      defaults && r.min_selectable_max_cpu_milli === floor && Array.isArray(pairs) && pairs.length,
+    );
+    validChoice({ flavor_id: item.flavor_id, autoscaling: defaults });
+    assert(
+      defaults.min_cpu_milli === defaults.max_cpu_milli &&
+        defaults.min_cpu_milli >= floor &&
+        defaults.max_cpu_milli <= lim.max_cpu_milli &&
+        defaults.min_cpu_milli % q === 0,
+    );
+    assert(
+      pairs.every(
+        ({ min_memory_mib: lo, max_memory_mib: hi }) =>
+          positive(lo) &&
+          positive(hi) &&
+          lo <= hi &&
+          lo >= lim.min_memory_mib &&
+          hi <= lim.max_memory_mib &&
+          lo % r.memory_slot_mib === 0 &&
+          hi % r.memory_slot_mib === 0,
+      ),
+    );
+    assert(
+      pairs.some(
+        (pair) =>
+          pair.min_memory_mib === defaults.min_memory_mib &&
+          pair.max_memory_mib === defaults.max_memory_mib,
+      ),
+    );
+  }
   assert(
     b.min_memory_mib >= lim.min_memory_mib &&
       b.max_memory_mib <= lim.max_memory_mib &&
@@ -159,6 +199,7 @@ function selectedRuntime(options: PostgresRuntime[], d: Snapshot, item: DefaultS
     max: lim.max_cpu_milli,
     floor,
     cpu_step_milli: q,
+    ...(memoryOnly ? { memoryOnly: r.memory_birth_ranges } : {}),
     lifecycle_capability: cap,
   };
 }
@@ -279,7 +320,13 @@ export async function identify(
   );
   assert(positive(p.postgres_version) && p.region_id);
   const caps = await read(c, '/api/v1/capabilities');
-  assert(caps.cluster_id === f.cluster_id && caps.features.endpoint_create.enabled === true);
+  // Reject a stale lab label even if an old fixture still contains it.
+  // This check supplements the approved origin, session and resource IDs.
+  assert(
+    caps.cluster_id_source === 'site_name' &&
+      caps.cluster_id === f.cluster_id &&
+      caps.features.endpoint_create.enabled === true,
+  );
   assert(
     branch.id === f.branch_id &&
       branch.project_id === p.id &&

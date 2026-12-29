@@ -244,6 +244,12 @@
         "proxyPort": {
           "type": "integer"
         },
+        "publicSiteName": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "description": "Public site label in authenticated capabilities. Empty omits the site label."
+        },
         "publicProxyHost": {
           "type": "string"
         },
@@ -909,6 +915,11 @@
             "enabled"
           ],
           "properties": {
+            "privateOnly": {
+              "type": "boolean",
+              "default": false,
+              "description": "Capture only explicitly approved private deployments. Preserve this mode during dispatch pauses. Incompatible with public HTTP and schedules."
+            },
             "enabled": {
               "type": "boolean"
             }
@@ -1149,6 +1160,30 @@
         }
       ]
     },
+    "sqlWake": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serviceName": {"type": "string", "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$"},
+        "brokerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "connectTimeoutSeconds": {"type": "integer", "minimum": 5, "maximum": 150},
+        "adapterServiceAccount": {"type": "string", "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$", "not": {"const": "default"}},
+        "adapterName": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$",
+          "not": {"pattern": "^[0-9]+([.][0-9]+){3}$"}
+        },
+        "brokerTLSSecret": {"$ref": "#/definitions/sqlWakeSecretName"},
+        "ticketKeySecret": {"$ref": "#/definitions/sqlWakeSecretName"}
+      },
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {
+        "required": ["serviceName", "brokerPort", "connectTimeoutSeconds", "adapterName", "adapterServiceAccount", "brokerTLSSecret", "ticketKeySecret"]
+      }
+    },
     "dsga": {
       "type": "object",
       "required": [
@@ -1195,6 +1230,11 @@
     }
   },
   "definitions": {
+    "sqlWakeSecretName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
+    },
     "image": {
       "type": "object",
       "required": [

@@ -161,6 +161,9 @@ func validateStorageGatewayRole(ctx context.Context, db *pgxpool.Pool) error {
 	err := db.QueryRow(ctx, `SELECT NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication)
  AND NOT EXISTS(SELECT 1 FROM pg_auth_members WHERE member=r.oid)
  AND NOT has_schema_privilege(current_user,current_schema(),'CREATE')
+ AND NOT has_any_column_privilege(current_user,'function_object_event_mode','UPDATE')
+ AND NOT has_any_column_privilege(current_user,'function_http_policies','SELECT')
+ AND NOT has_any_column_privilege(current_user,'function_triggers','UPDATE')
  AND NOT has_any_column_privilege(current_user,'projects','UPDATE')
  AND NOT has_any_column_privilege(current_user,'branches','UPDATE')
  AND NOT has_any_column_privilege(current_user,'endpoints','UPDATE')
@@ -178,6 +181,7 @@ func validateStorageGatewayRole(ctx context.Context, db *pgxpool.Pool) error {
    ('project_grants','SELECT'),('backend_credentials','SELECT'),('backend_storage_signing','SELECT'),
    ('storage_gateway_limits','SELECT'),('storage_gateway_days','SELECT'),('storage_gateway_requests','SELECT'),
    ('storage_gc_allocations','SELECT'),('function_triggers','SELECT'),('function_definitions','SELECT'),
+   ('function_object_event_mode','SELECT'),('function_private_object_targets','SELECT'),
    ('storage_event_branches','SELECT'),('storage_gateway_days','INSERT'),('storage_gateway_requests','INSERT'),
    ('storage_gc_allocations','INSERT'),('storage_event_branches','INSERT')
   ) required(relation,privilege) WHERE NOT has_table_privilege(current_user,relation,privilege)
@@ -203,7 +207,7 @@ func validateStorageGatewayRole(ctx context.Context, db *pgxpool.Pool) error {
  )
  FROM pg_roles r WHERE r.rolname=current_user`).Scan(&safe, &ready)
 	if err != nil || !safe || !ready {
-		return errors.New("restricted Storage role and schema 072 required")
+		return errors.New("restricted Storage role and object delivery migration required")
 	}
 	return nil
 }

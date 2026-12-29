@@ -119,6 +119,8 @@ type ComputeBounds = {
   max_memory_mib: number;
 };
 export type PostgresRuntime = {
+  /** Exact VM combinations, separate from the initial selection in bounds. */
+  vm_size_options?: ComputeBounds[];
   lifecycle_capability?: LifecycleCapability;
   catalog_version?: string;
   /** Allocatable CPU quantum in millicores. Not a preset or a reservation. */
@@ -140,6 +142,7 @@ export type Capabilities = {
   postgres_runtimes?: PostgresRuntime[];
   compute_flavors?: PostgresRuntime[];
   cluster_id: string;
+  cluster_id_source?: 'site_name' | 'legacy_region' | 'unconfigured';
   observed_at: string;
   features: Record<string, Feature>;
   services: Record<string, Feature>;

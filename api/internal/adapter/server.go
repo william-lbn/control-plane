@@ -61,6 +61,11 @@ type Config struct {
 	PageserverNodeID                                uint64
 	// 由平台可信配置绑定原生存储读客户端；选定后失败不能回退无认证代理。
 	ReadTenant func(context.Context, string) (map[string]any, error)
+	// Only the dedicated TLS listener may use the private SQL wake broker.
+	SQLWake SQLWakeBroker
+	// The compatibility listener has no broker. Once SQL wake is enabled,
+	// retain only the live Worker probe on managed routes there.
+	ManagedProbeOnly bool
 }
 
 type Server struct {
@@ -68,6 +73,7 @@ type Server struct {
 	kube                          Kubernetes
 	logger                        *slog.Logger
 	wakeSlots                     chan struct{}
+	sqlWakeSlots                  chan struct{}
 	locks                         endpointLocks
 	requests, failures, coldWakes atomic.Uint64
 }
@@ -99,7 +105,7 @@ func New(config Config, kube Kubernetes, logger *slog.Logger) (*Server, error) {
 	if config.WakeTimeout <= 0 || config.WakeTimeout > 5*time.Minute || config.PollInterval <= 0 || config.PollInterval > 5*time.Second || config.MaxConcurrentWakes < 1 || config.MaxConcurrentWakes > 64 || config.PageserverNodeID == 0 {
 		return nil, errors.New("invalid adapter bounds")
 	}
-	return &Server{config: config, kube: kube, logger: logger, wakeSlots: make(chan struct{}, config.MaxConcurrentWakes)}, nil
+	return &Server{config: config, kube: kube, logger: logger, wakeSlots: make(chan struct{}, config.MaxConcurrentWakes), sqlWakeSlots: make(chan struct{}, config.MaxConcurrentWakes)}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -111,6 +117,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /cplane/get_endpoint_access_control", s.access)
 	mux.HandleFunc("GET /cplane/wake_compute", s.wake)
+	if s.config.SQLWake != nil {
+		mux.HandleFunc("POST /cplane/dsga_resume", s.resumeSQL)
+	}
 	mux.HandleFunc("GET /cplane/endpoints/{endpoint}/jwks", s.jwks)
 	mux.HandleFunc("PUT /notify-attach", s.notify)
 	mux.HandleFunc("PUT /notify-safekeepers", s.notify)
@@ -267,7 +276,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	// Fixed labels only: no endpoint/role/token cardinality or route disclosure.
 	_, _ = fmt.Fprintf(w, "# TYPE neon_adapter_requests_total counter\nneon_adapter_requests_total %d\n# TYPE neon_adapter_failures_total counter\nneon_adapter_failures_total %d\n# TYPE neon_adapter_cold_wakes_total counter\nneon_adapter_cold_wakes_total %d\n# TYPE neon_adapter_wakes_in_flight gauge\nneon_adapter_wakes_in_flight %d\n", s.requests.Load(), s.failures.Load(), s.coldWakes.Load(), len(s.wakeSlots))
 }
-func (s *Server) selected(w http.ResponseWriter, r *http.Request) (string, route, bool) {
+func (s *Server) selectRoute(w http.ResponseWriter, r *http.Request) (string, route, bool) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(values["endpointish"]) != 1 || !selectorName.MatchString(values.Get("endpointish")) {
 		reply(w, 400, map[string]any{"error": "invalid_endpoint"})
@@ -288,8 +297,15 @@ func (s *Server) selected(w http.ResponseWriter, r *http.Request) (string, route
 		s.unavailable(w, "route_validation", err)
 		return "", route{}, false
 	}
+	return key, item, true
+}
+func (s *Server) selected(w http.ResponseWriter, r *http.Request) (string, route, bool) {
+	key, item, ok := s.selectRoute(w, r)
+	if !ok {
+		return "", route{}, false
+	}
 	if len(item.ManagedBinding) != 0 {
-		if err = s.validateManagedSQLRoute(r.Context(), key, item); err != nil {
+		if err := s.validateManagedSQLRoute(r.Context(), key, item); err != nil {
 			s.unavailable(w, "managed_route", err)
 			return "", route{}, false
 		}
@@ -330,7 +346,7 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(w, r, s.config.ProxyToken) {
 		return
 	}
-	_, item, ok := s.selected(w, r)
+	key, item, ok := s.selectRoute(w, r)
 	if !ok {
 		return
 	}
@@ -339,6 +355,25 @@ func (s *Server) access(w http.ResponseWriter, r *http.Request) {
 	if len(values["role"]) != 1 || role == "" || len(role) > 63 {
 		reply(w, 400, map[string]any{"error": "invalid_role"})
 		return
+	}
+	if len(item.ManagedBinding) != 0 {
+		live := s.validateManagedSQLRoute(r.Context(), key, item) == nil
+		negotiated := len(r.Header.Values("X-Neon-DSGA-Wake")) != 0
+		switch managedLoginPolicy(s.config.ManagedProbeOnly, s.config.SQLWake != nil, live, negotiated, role) {
+		case managedLoginChallenge:
+			s.managedAccess(w, r, key, role, item, values, live)
+			return
+		case managedLoginReadyOnly:
+			if !s.readyManagedLogin(r, values, key, role, item) {
+				s.unavailable(w, "managed_login", errManagedSQLRoute)
+				return
+			}
+		case managedLoginLive:
+			// Keep the original verifier and IP policy, including control_probe.
+		default:
+			s.unavailable(w, "managed_route", errManagedSQLRoute)
+			return
+		}
 	}
 	verifier := item.Roles[role]
 	if len(item.Roles) == 0 && role == item.Role {

@@ -11,6 +11,11 @@ import (
 )
 
 const ordinaryPilotVersion = "neon-ordinary-compute-pilot/v1"
+const ordinaryCommittedPilotVersion = "neon-ordinary-compute-pilot/v2"
+
+func (p computePilot) isOrdinaryPilot() bool {
+	return p.Version == ordinaryPilotVersion || p.Version == ordinaryCommittedPilotVersion
+}
 
 // The original fixed pilot remains limited to a new private flavor. Only
 // the dedicated ordinary pilot may select a private copy of standard.
@@ -26,7 +31,10 @@ func (p computePilot) validPilotSelection() bool {
 	case "neon-compute-pilot/v1":
 		return p.Flavor != "" && p.Flavor != "standard" && p.Flavor != "guest-hugetlb" &&
 			b.MaxCPU == b.MinCPU && b.MaxMem == b.MinMem
-	case ordinaryPilotVersion:
+	case ordinaryPilotVersion, ordinaryCommittedPilotVersion:
+		if p.Version == ordinaryCommittedPilotVersion && b.MinCPU != b.MaxCPU {
+			return false
+		}
 		return p.Flavor == "standard" && b.MinCPU <= b.MaxCPU && b.MinMem <= b.MaxMem &&
 			b.MaxCPU <= 1<<31-1 && b.MaxMem <= 1<<31-1 && b.MinCPU%250 == 0 && b.MaxCPU%250 == 0
 	default:
@@ -77,7 +85,7 @@ func (p computePilot) checkOrdinaryCatalog(public, candidate []byte) error {
 // including every non-default flavor and every other region, in order.
 func (p computePilot) ordinaryTrial(original, next dsgaRuntimeCatalog) (dsgaProjectPolicy, bool) {
 	var trial dsgaProjectPolicy
-	if p.Version != ordinaryPilotVersion || !p.validPilotSelection() || original.ProtocolVersion != 3 ||
+	if !p.isOrdinaryPilot() || !p.validPilotSelection() || original.ProtocolVersion != 3 ||
 		next.ProtocolVersion != 3 || len(original.Releases) != len(next.Releases) {
 		return trial, false
 	}
@@ -99,10 +107,26 @@ func (p computePilot) ordinaryTrial(original, next dsgaRuntimeCatalog) (dsgaProj
 }
 
 func ordinaryVM5(namespace string, row dsgaProjectPolicy) bool {
+	return row.Creation.VM.ProtocolVersion == 5 && row.Creation.VM.RuntimeContractVersion == 0 &&
+		ordinaryVMResources(namespace, row)
+}
+
+func (p computePilot) ordinaryCandidate(row dsgaProjectPolicy) bool {
+	switch p.Version {
+	case ordinaryPilotVersion:
+		return ordinaryVM5(p.Namespace, row)
+	case ordinaryCommittedPilotVersion:
+		return row.ordinaryCommittedCPU() && ordinaryVMResources(p.Namespace, row)
+	default:
+		return false
+	}
+}
+
+func ordinaryVMResources(namespace string, row dsgaProjectPolicy) bool {
 	v := row.Creation.VM
 	s := v.supply()
 	if !row.DefaultFlavor || row.Creation.FlavorID != "standard" || !row.Creation.RetainedCatalog ||
-		v.ProtocolVersion != 5 || v.fixedMemoryProfile() || v.ResourceLimits == nil || len(v.ResourceLimits.HugePools) == 0 ||
+		v.fixedMemoryProfile() || v.ResourceLimits == nil || len(v.ResourceLimits.HugePools) == 0 ||
 		v.Placement == nil || s == nil || s.ProtocolVersion != 1 || s.QualifiedBirthVersion != 1 ||
 		s.HugePoolCeiling != nil || s.CacheAllocation != nil || len(s.HostLeases) != len(v.Placement.AllowedNodeNames) {
 		return false
@@ -128,13 +152,19 @@ func ordinaryVM5(namespace string, row dsgaProjectPolicy) bool {
 }
 
 func (p computePilot) ordinaryProjection(base, trial dsgaProjectPolicy) bool {
-	if !ordinaryVM5(p.Namespace, base) || !ordinaryVM5(p.Namespace, trial) ||
+	if !ordinaryVM5(p.Namespace, base) || !p.ordinaryCandidate(trial) ||
 		trial.ComputeSizing == nil || !ordinarySupply(trial) || len(p.Nodes) == 0 || !slices.IsSorted(p.Nodes) {
 		return false
 	}
 	expected := base
 	expected.Creation.VM = base.Creation.VM.clone()
 	x, t := &expected.Creation.VM, &trial.Creation.VM
+	// The v2 trial explicitly upgrades the CPU contract only on a new VM.
+	// All original images, scope and leases still have to match below.
+	if p.Version == ordinaryCommittedPilotVersion {
+		x.ProtocolVersion = t.ProtocolVersion
+		x.RuntimeContractVersion = t.RuntimeContractVersion
+	}
 	from, to := x.supply(), t.supply()
 	expected.Bounds = trial.Bounds
 	expected.ComputeSizing = trial.ComputeSizing
@@ -225,7 +255,9 @@ func (p computePilot) pilotFrozen(row dsgaProjectPolicy) (dsgaCreationPolicy, er
 	// the original release when the producer has no birth projection.
 	if !p.validPilotSelection() || row.Region != p.Region || row.Creation.Namespace != p.Namespace ||
 		row.Creation.PostgresVersion != p.PG || row.Creation.FlavorID != p.Flavor ||
-		(p.Version != ordinaryPilotVersion && (row.DefaultFlavor || row.Bounds != p.Bounds ||
+		(p.Version == ordinaryCommittedPilotVersion && !p.ordinaryCandidate(row)) ||
+		(p.Version == ordinaryPilotVersion && row.Creation.VM.ProtocolVersion != 5) ||
+		(!p.isOrdinaryPilot() && (row.DefaultFlavor || row.Bounds != p.Bounds ||
 			row.Creation.VM.ProtocolVersion != 6 || row.Creation.VM.RuntimeContractVersion != 1)) {
 		return dsgaCreationPolicy{}, errDSGACreationPlan
 	}

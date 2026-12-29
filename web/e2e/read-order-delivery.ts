@@ -124,12 +124,20 @@ async function checkSite(
       typeof fn.active_deployment_id === 'string' &&
       /^fdp_[a-f0-9]{16}$/.test(fn.active_deployment_id) &&
       fn.target_deployment_id === null &&
-      fn.public_enabled === false,
+      fn.state === 'active' &&
+      fn.public_enabled === false &&
+      fn.idle_enabled === false &&
+      fn.idle_suspended === false &&
+      fn.invocation_url === null,
   );
   const trigger = triggerInfo.trigger;
   assert(
-    trigger.trigger_id === s.trigger_id &&
+    triggerInfo.private_object_events === true &&
+      triggerInfo.object_events_enabled === true &&
+      triggerInfo.private_policy_current === true &&
+      trigger.trigger_id === s.trigger_id &&
       trigger.version_token === s.trigger_version &&
+      trigger.private_deployment_id === fn.active_deployment_id &&
       trigger.enabled === true &&
       trigger.type === 'storage_object_created' &&
       trigger.function_slug === s.function_slug &&
@@ -187,7 +195,34 @@ export async function readOrderDelivery(
     object.searchParams.set('token', s.download_token);
     const downloaded = receiptObject(await readBody(object), order);
     stage = 'Functions dispatch';
-    const dispatch = dispatchReceipt(await originalDispatch(read, base, s), s, downloaded);
+    const occurrence = await originalDispatch(read, base, s);
+    assert(occurrence.private_deployment_id === handler.active_deployment);
+    const dispatch = dispatchReceipt(occurrence, s, downloaded);
+    // request_event_id on the occurrence is the first attached attempt.
+    // Only the last delivery's completed request journal proves its deployment.
+    stage = 'completed request for the final Functions attempt';
+    const final = occurrence.successful_attempt;
+    assert(
+      final &&
+        dispatch.attempts <= 3 &&
+        final.attempt === dispatch.attempts &&
+        final.function_id === handler.id &&
+        final.deployment_id === handler.active_deployment &&
+        typeof final.instance_id === 'string' &&
+        /^fni_[a-f0-9]{16}$/.test(final.instance_id) &&
+        typeof final.request_event_id === 'string' &&
+        /^fre_[a-f0-9]{24}$/.test(final.request_event_id) &&
+        final.request_id === dispatch.invocation + '-' + dispatch.attempts &&
+        final.channel === 'object_storage' &&
+        final.method === 'POST' &&
+        final.outcome === 'completed' &&
+        final.application_status === dispatch.status &&
+        Number.isSafeInteger(final.response_bytes) &&
+        final.response_bytes >= 0 &&
+        final.response_bytes === occurrence.response_bytes &&
+        typeof final.finished_at === 'string' &&
+        Number.isFinite(Date.parse(final.finished_at)),
+    );
     stage = 'application effect';
     const effect = verifyEffect(await readEffect(), order, s, dispatch, downloaded);
     stage = 'Realtime snapshot';
@@ -205,6 +240,14 @@ export async function readOrderDelivery(
       trigger: s.trigger_id,
       trigger_version: s.trigger_version,
       dispatch,
+      successful_attempt: {
+        attempt: final.attempt,
+        deployment_id: final.deployment_id,
+        instance_id: final.instance_id,
+        request_id: final.request_id,
+        request_event_id: final.request_event_id,
+        finished_at: final.finished_at,
+      },
       handler,
       effect,
       source: s.source_id,

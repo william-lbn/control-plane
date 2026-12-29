@@ -1,5 +1,5 @@
 import { api, projectPath } from '../api.ts';
-import type { IdlePolicy, LifecycleCapability, PostgresRuntime } from '../api';
+import type { Capabilities, IdlePolicy, LifecycleCapability, PostgresRuntime } from '../api';
 import {
   canCreateRuntime,
   computeRequest,
@@ -32,6 +32,9 @@ export type ProjectComputeDefaults = {
 
 export type DefaultSelection = { flavor_id: string; autoscaling: Bounds };
 const path = (projectId: string) => projectPath(projectId) + '/compute-defaults';
+const catalogToken = /^[a-f0-9]{64}$/;
+const namedFlavor = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const singleRelease = Symbol('unnamed project release');
 
 export async function getProjectComputeDefaults(projectId: string, signal?: AbortSignal) {
   const data = await api<ProjectComputeDefaults>(path(projectId), { signal, cache: 'no-store' });
@@ -39,7 +42,10 @@ export async function getProjectComputeDefaults(projectId: string, signal?: Abor
     data.project_id !== projectId ||
     !Number.isSafeInteger(data.revision) ||
     data.revision < 0 ||
-    !data.catalog_version ||
+    !catalogToken.test(data.catalog_version) ||
+    typeof data.flavor_id !== 'string' ||
+    data.flavor_id.length > 48 ||
+    (data.flavor_id !== '' && !namedFlavor.test(data.flavor_id)) ||
     typeof data.stale !== 'boolean' ||
     typeof data.inherited !== 'boolean'
   ) {
@@ -48,20 +54,67 @@ export async function getProjectComputeDefaults(projectId: string, signal?: Abor
   return data;
 }
 
-// Only the current catalog can authorize an edit. Never substitute the first flavor.
+// v3 also projects its default flavor without an ID in postgres_runtimes.
+// Only an explicitly empty named catalog and one same-scope release prove
+// that the omitted ID means the legacy, unnamed release.
+export function projectDefaultOptions(
+  value: ProjectComputeDefaults,
+  capabilities: Pick<Capabilities, 'compute_flavors' | 'postgres_runtimes'>,
+): PostgresRuntime[] {
+  const { compute_flavors: flavors, postgres_runtimes: releases } = capabilities;
+  if (!Array.isArray(flavors) || !catalogToken.test(value.catalog_version)) return [];
+  if (flavors.length) {
+    if (!value.flavor_id && !value.stale) return [];
+    return selectableDefaults(value, flavors);
+  }
+  if (value.flavor_id !== '' || !Array.isArray(releases)) return [];
+  const scoped = releases.filter(
+    (r) => r.postgres_version === value.postgres_version && r.region_id === value.region_id,
+  );
+  const row = scoped[0];
+  if (
+    scoped.length !== 1 ||
+    row.flavor_id !== undefined ||
+    row.default_flavor !== undefined ||
+    !idleLimits(row.lifecycle_capability) ||
+    row.lifecycle_capability.reason === 'runtime_unavailable' ||
+    !idleLimits(value.lifecycle_capability)
+  )
+    return [];
+  // Keep the provenance local. An unverified blank ID supplied in JSON
+  // cannot qualify for an override or an inherited endpoint request.
+  const option = { ...row, flavor_id: '', [singleRelease]: true };
+  return selectableDefaults(value, [option]);
+}
+
+export function matchesDefaultRuntime(value: ProjectComputeDefaults, row: PostgresRuntime) {
+  const id = row.flavor_id;
+  return (
+    row.postgres_version === value.postgres_version &&
+    row.region_id === value.region_id &&
+    row.catalog_version === value.catalog_version &&
+    typeof id === 'string' &&
+    (id === ''
+      ? value.flavor_id === '' && singleRelease in row
+      : id.length <= 48 && namedFlavor.test(id)) &&
+    row.create_enabled === true &&
+    usesPublishedBounds(row) &&
+    canCreateRuntime(row)
+  );
+}
+
+// Count duplicates before checking availability. A disabled or stale row
+// in the same scope cannot disambiguate two copies of the same flavor.
 export function selectableDefaults(value: ProjectComputeDefaults, runtimes: PostgresRuntime[]) {
   const items = runtimes.filter(
-    (r) =>
-      r.postgres_version === value.postgres_version &&
-      r.region_id === value.region_id &&
-      r.catalog_version === value.catalog_version &&
-      !!r.flavor_id,
+    (r) => r.postgres_version === value.postgres_version && r.region_id === value.region_id,
   );
   return items.filter(
     (r) =>
-      items.filter((item) => item.flavor_id === r.flavor_id).length === 1 &&
-      usesPublishedBounds(r) &&
-      canCreateRuntime(r),
+      (r.flavor_id === ''
+        ? items.length === 1
+        : items.filter((item) => item.flavor_id === r.flavor_id).length === 1) &&
+      matchesDefaultRuntime(value, r),
   );
 }
 

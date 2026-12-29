@@ -41,7 +41,7 @@ func (row dsgaProjectPolicy) reserveComputeSelection(b createBounds) (dsgaCreati
 		MinSelectableMaxCPU: row.minSelectableMaxCPU()}
 	switch {
 	case !row.containsCPU(b.MinCPU, b.MaxCPU) || b.MaxCPU < h.MinSelectableMaxCPU ||
-		(row.selectableCompact() && b.MinCPU != b.MaxCPU):
+		(row.singleCPUAtBirth() && b.MinCPU != b.MaxCPU):
 		h.Reason = "cpu_bounds"
 	case !row.containsCompute(b):
 		h.Reason = "memory_bounds"

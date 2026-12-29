@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import assert from 'node:assert/strict';
-import type { IdlePolicy, LifecycleCapability } from '../src/api';
+import type { IdlePolicy, LifecycleCapability, MemoryBirthRange } from '../src/api';
 import type { DefaultSelection } from '../src/api/projectDefaults';
 import {
   projectPath,
@@ -42,6 +42,27 @@ function displaySize({ autoscaling: b }: DefaultSelection) {
   );
 }
 
+async function memoryOptions(form: Locator, fixed: boolean, pairs: MemoryBirthRange[]) {
+  const mode = form.getByLabel('计算资源模式', { exact: true });
+  const elastic = pairs.filter((p) => p.min_memory_mib < p.max_memory_mib);
+  const pinned = pairs.filter((p) => p.min_memory_mib === p.max_memory_mib);
+  await expect(mode).toHaveValue(fixed ? 'fixed' : 'auto');
+  await expect(mode.locator('option[value="auto"]')).toHaveText('自动伸缩（仅内存）');
+  await expect(mode.locator('option[value="auto"]')).toHaveJSProperty('disabled', !elastic.length);
+  await expect(mode.locator('option[value="fixed"]')).toHaveJSProperty('disabled', !pinned.length);
+  const memory = form.getByLabel(fixed ? '内存' : '内存伸缩范围', { exact: true });
+  const options = fixed ? pinned : elastic;
+  await expect(memory.locator('option')).toHaveText(
+    options.map((p) => range(p.min_memory_mib, p.max_memory_mib, 1024)),
+  );
+  const selected = options[Number(await memory.inputValue())];
+  assert(selected);
+  await expect(memory.locator('option:checked')).toHaveText(
+    range(selected.min_memory_mib, selected.max_memory_mib, 1024),
+  );
+  return selected;
+}
+
 async function checkCpu(form: Locator, choice: DefaultSelection, catalog: Catalog) {
   const q = catalog.get(choice.flavor_id);
   assert(q);
@@ -50,14 +71,23 @@ async function checkCpu(form: Locator, choice: DefaultSelection, catalog: Catalo
   const lo = b.min_cpu_milli;
   const hi = b.max_cpu_milli;
   const fixed = lo === hi && b.min_memory_mib === b.max_memory_mib;
+  const single = fixed || !!q.memoryOnly;
   async function field(name: string, amount: number) {
     const input = form.getByLabel(name, { exact: true });
     await expect(input).toHaveValue(String(amount / 1000));
     await expect(input).toHaveAttribute('step', String(step / 1000));
   }
-  await field(fixed ? 'CPU' : '最小 CPU', lo);
-  if (!fixed) await field('最大 CPU', hi);
-  const tracks: [string, number, number, number][] = fixed
+  await field(single ? 'CPU' : '最小 CPU', lo);
+  if (!single) await field('最大 CPU', hi);
+  if (q.memoryOnly) {
+    assert(lo === hi);
+    const input = form.getByLabel('CPU', { exact: true });
+    await expect(input).toHaveAttribute('min', String(q.floor / 1000));
+    await expect(input).toHaveAttribute('max', String(q.max / 1000));
+    await expect(form.getByLabel(/^(最小|最大) CPU$/)).toHaveCount(0);
+    await expect(form.getByRole('slider', { name: /^(起步算力|算力上限)$/ })).toHaveCount(0);
+  }
+  const tracks: [string, number, number, number][] = single
     ? [['固定算力', q.floor, q.max, lo]]
     : [
         ['起步算力', q.min, hi, lo],
@@ -76,18 +106,34 @@ async function checkCpu(form: Locator, choice: DefaultSelection, catalog: Catalo
 }
 
 async function chooseSize(form: Locator, choice: DefaultSelection, catalog: Catalog) {
+  const q = catalog.get(choice.flavor_id);
+  assert(q);
   const b = choice.autoscaling;
   const fixed = b.min_cpu_milli === b.max_cpu_milli && b.min_memory_mib === b.max_memory_mib;
   const mode = form.getByLabel('计算资源模式', { exact: true });
   const next = fixed ? 'fixed' : 'auto';
-  if ((await mode.inputValue()) !== next) {
+  const previous = await mode.inputValue();
+  const cpu = form.getByLabel('CPU', { exact: true });
+  const original = q.memoryOnly ? await cpu.inputValue() : '';
+  const before = q.memoryOnly && (await memoryOptions(form, previous === 'fixed', q.memoryOnly));
+  let confirmed = false;
+  if (previous !== next) {
     await mode.selectOption(next);
     const confirmation = form.getByRole('button', {
       name: fixed ? /^切换到固定规格 · / : /^切换到自动伸缩 · /,
     });
     if (await confirmation.isVisible()) {
       await expect(confirmation).toHaveAttribute('type', 'button');
+      if (q.memoryOnly) {
+        await expect(mode).toHaveValue(previous);
+        await expect(cpu).toHaveValue(original);
+        assert.deepStrictEqual(
+          await memoryOptions(form, previous === 'fixed', q.memoryOnly),
+          before,
+        );
+      }
       await confirmation.click();
+      confirmed = true;
     }
   }
   await expect(mode).toHaveValue(next);
@@ -96,8 +142,28 @@ async function chooseSize(form: Locator, choice: DefaultSelection, catalog: Cata
     if ((await input.inputValue()) !== String(value)) await input.fill(String(value));
     await expect(input).toHaveValue(String(value));
   }
-  await field(fixed ? 'CPU' : '最小 CPU', b.min_cpu_milli / 1000);
-  if (!fixed) await field('最大 CPU', b.max_cpu_milli / 1000);
+  if (q.memoryOnly && before) {
+    const after = await memoryOptions(form, fixed, q.memoryOnly);
+    assert.equal(confirmed, after.max_memory_mib > before.max_memory_mib);
+    await expect(cpu).toHaveValue(original);
+    if (q.floor < q.max) {
+      // One keyboard step in the draft, then restore exactly. No submit.
+      const slider = form.getByRole('slider', { name: '固定算力', exact: true });
+      const start = Number(await slider.inputValue());
+      assert(start / 1000 === Number(original) && start >= q.floor && start <= q.max);
+      const step = start === q.max ? -q.cpu_step_milli : q.cpu_step_milli;
+      await slider.press(step < 0 ? 'ArrowLeft' : 'ArrowRight');
+      await expect(slider).toHaveValue(String(start + step));
+      await expect(cpu).toHaveValue(String((start + step) / 1000));
+      assert.deepStrictEqual(await memoryOptions(form, fixed, q.memoryOnly), after);
+      await slider.press(step < 0 ? 'ArrowRight' : 'ArrowLeft');
+      await expect(cpu).toHaveValue(original);
+      await expect(slider).toHaveValue(String(start));
+    }
+  }
+  const single = fixed || !!q.memoryOnly;
+  await field(single ? 'CPU' : '最小 CPU', b.min_cpu_milli / 1000);
+  if (!single) await field('最大 CPU', b.max_cpu_milli / 1000);
   const manual = form.getByRole('button', { name: '手动填写内存', exact: true });
   if (await manual.isVisible()) {
     await expect(manual).toHaveAttribute('type', 'button');
@@ -106,9 +172,7 @@ async function chooseSize(form: Locator, choice: DefaultSelection, catalog: Cata
   await field(fixed ? '内存' : '最小内存', b.min_memory_mib / 1024);
   if (!fixed) await field('最大内存', b.max_memory_mib / 1024);
   await checkCpu(form, choice, catalog);
-  await expect(form.getByLabel('计算资源摘要', { exact: true })).toHaveText(
-    (fixed ? '固定规格' : '自动伸缩') + ' · ' + displaySize(choice),
-  );
+  await expect(form.getByLabel('计算资源摘要', { exact: true })).toHaveText(summary(choice));
 }
 
 function idleText(value: IdlePolicy) {
@@ -236,13 +300,17 @@ export async function creationPreview(
 
 function summary(choice: DefaultSelection) {
   const b = choice.autoscaling;
-  return (
-    (b.min_cpu_milli === b.max_cpu_milli && b.min_memory_mib === b.max_memory_mib
+  // Compare against the saved or submitted selection independently of the UI formatter.
+  const fixedCPU = b.min_cpu_milli === b.max_cpu_milli;
+  const fixedMemory = b.min_memory_mib === b.max_memory_mib;
+  const mode = fixedCPU
+    ? fixedMemory
       ? '固定规格'
-      : '自动伸缩') +
-    ' · ' +
-    displaySize(choice)
-  );
+      : '自动伸缩（仅内存）'
+    : fixedMemory
+      ? '自动伸缩（仅 CPU）'
+      : '自动伸缩';
+  return mode + ' · ' + displaySize(choice);
 }
 export async function settings(
   page: Page,
@@ -281,6 +349,8 @@ export async function checkSettings(
     await checkCpu(panel, current, catalog);
     const b = current.autoscaling;
     const fixed = b.min_cpu_milli === b.max_cpu_milli && b.min_memory_mib === b.max_memory_mib;
+    const pairs = catalog.get(current.flavor_id)?.memoryOnly;
+    if (pairs) await memoryOptions(panel, fixed, pairs);
     const memory = panel.getByLabel(fixed ? '内存' : '内存伸缩范围', { exact: true });
     await expect(memory.locator('option:checked')).toHaveText(
       range(b.min_memory_mib, b.max_memory_mib, 1024),

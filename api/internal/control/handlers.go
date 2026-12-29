@@ -400,12 +400,10 @@ func (s *server) routes() *http.ServeMux {
 
 func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 	runtimes, flavors := s.runtimeChoices()
-	creation := map[string]any{"enabled": creationEnabled(), "reason": "m2_create_driver"}
-	if !creationEnabled() {
-		creation["reason"] = "creation_driver_disabled"
-	}
+	label, source := publicSiteLabel(os.Getenv("NEON_PUBLIC_SITE_NAME"), managedProjectCreation(), runtimes)
+	compute := catalogFeatures(creationEnabled(), runtimes, flavors)
 	jsonResponse(w, 200, map[string]any{
-		"cluster_id": "rke2-lab", "observed_at": time.Now().UTC(),
+		"cluster_id": label, "cluster_id_source": source, "observed_at": time.Now().UTC(),
 		"runtime":           s.runtimeStatus(r.Context()),
 		"postgres_runtimes": runtimes,
 		"compute_flavors":   flavors,
@@ -417,16 +415,16 @@ func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 			"database_management":  map[string]any{"enabled": true, "reason": "branch_catalog_operation_driver"},
 			"role_management":      map[string]any{"enabled": true, "reason": "branch_role_and_proxy_spec_reconciliation"},
 			"sql_scripts":          map[string]any{"enabled": true, "reason": "bounded_native_postgresql_simple_protocol"},
-			"project_create":       creation, "branch_create": creation, "endpoint_create": creation,
-			"neonvm_autoscaling": map[string]any{"enabled": true, "reason": "validated_on_vm_lab"},
-			"vm_scale_to_zero":   map[string]any{"enabled": os.Getenv("NEON_V2_SCALE_ZERO_ENABLED") == "true", "reason": "lab_idle_controller"},
-			"read_replicas":      map[string]any{"enabled": creationEnabled(), "reason": "safekeeper_streaming_validated"},
+			"project_create":       compute.creation, "branch_create": compute.branch, "endpoint_create": compute.creation,
+			"neonvm_autoscaling": compute.scaling,
+			"vm_scale_to_zero":   compute.idle,
+			"read_replicas":      compute.creation,
 			"project_delete":     map[string]any{"enabled": creationEnabled(), "reason": "retained_deletion_no_physical_gc"},
 			"branch_delete":      map[string]any{"enabled": creationEnabled(), "reason": "protected_leaf_retained_deletion"},
 			"endpoint_delete":    map[string]any{"enabled": creationEnabled(), "reason": "owned_compute_retirement_branch_data_retained"},
 			"pitr_new_branch":    map[string]any{"enabled": pitrEnabled(), "reason": "retained_timestamp_or_lsn_new_branch"},
 		},
-		"services": map[string]any{"postgres": map[string]any{"enabled": true, "reason": "read_and_query_validated"},
+		"services": map[string]any{"postgres": map[string]any{"enabled": true, "reason": "postgres_query_interface"},
 			"auth": map[string]any{"enabled": managedAuthEnabled(), "reason": "better_auth_branch_identity"}, "object_storage": map[string]any{"enabled": s.storage != nil, "reason": "branch_object_rest_v1_s3_gate_pending"}, "functions": map[string]any{"enabled": s.functions != nil, "reason": "native_microvm_http_preview", "public_http_enabled": s.functions != nil && functionPublicOrigin() != "", "automatic_zero_enabled": s.functions != nil && functionPublicOrigin() != "", "production_qualified": false}, "ai_gateway": map[string]any{"enabled": s.aiEnabled(), "reason": "approved_routes_text_chat_preview", "production_qualified": false},
 			"data_api": map[string]any{"enabled": dataAPIEnabled(), "reason": "native_driver_branch_transport"}},
 		"limits": sizingLimits(runtimes, flavors),

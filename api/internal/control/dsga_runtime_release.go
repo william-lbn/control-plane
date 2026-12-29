@@ -128,6 +128,7 @@ func selectDSGAFlavorFrom(policies []dsgaProjectPolicy, version uint32, region, 
 // 公开投影仅包含产品选择项，绝不返回镜像、Service UID、节点或私有凭据来源。
 // create_enabled表示平台开关，不表示创建完成；实际就绪仍由Operation及SQL回读决定。
 type postgresRuntimeOption struct {
+	VMSizeOptions       []createBounds      `json:"vm_size_options,omitempty"`
 	LifecycleCapability lifecycleCapability `json:"lifecycle_capability"`
 	CatalogVersion      string              `json:"catalog_version,omitempty"`
 	FixedCPUOnly        bool                `json:"fixed_cpu_only,omitempty"`
@@ -160,7 +161,7 @@ func managedProjectCreation() bool {
 func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 	runtimes, flavors = []postgresRuntimeOption{}, []postgresRuntimeOption{}
 	if !managedProjectCreation() {
-		return []postgresRuntimeOption{{PostgresVersion: 16, LifecycleCapability: legacyIdleCapability(), RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: 1024}}, flavors
+		return []postgresRuntimeOption{{PostgresVersion: 16, LifecycleCapability: legacyIdleCapability(), RegionID: "rke2-lab", CreateEnabled: creationEnabled(), MemoryScaling: "vm", Bounds: defaults(nil), MemorySlotMiB: vmSlotMiB, VMSizeOptions: vmSizeOptions()}}, flavors
 	}
 	if s.kube == nil {
 		return
@@ -190,7 +191,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 		if p.ComputeSizing != nil {
 			initial := p.initialBounds()
 			option.DefaultBounds = &initial
-			option.FixedCPUOnly = p.selectableCompact()
+			option.FixedCPUOnly = p.singleCPUAtBirth()
 		}
 		if p.Creation.VM.fixedMemoryProfile() {
 			option.MemoryScaling = "fixed"
@@ -233,6 +234,13 @@ func sizingLimits(runtimes, flavors []postgresRuntimeOption) runtimeSizingLimits
 		bounds.MaxCPU = max(bounds.MaxCPU, option.Bounds.MaxCPU)
 		bounds.MinMem = min(bounds.MinMem, option.Bounds.MinMem)
 		bounds.MaxMem = max(bounds.MaxMem, option.Bounds.MaxMem)
+		// Some VM selections are smaller than the initial offer.
+		for _, b := range option.VMSizeOptions {
+			bounds.MinCPU = min(bounds.MinCPU, b.MinCPU)
+			bounds.MaxCPU = max(bounds.MaxCPU, b.MaxCPU)
+			bounds.MinMem = min(bounds.MinMem, b.MinMem)
+			bounds.MaxMem = max(bounds.MaxMem, b.MaxMem)
+		}
 		limits.MemorySlots = append(limits.MemorySlots, option.MemorySlotMiB)
 	}
 	slices.Sort(limits.MemorySlots)

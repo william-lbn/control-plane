@@ -538,6 +538,15 @@ export function Functions({
                   key={`${path}/${current.slug}`}
                   path={path.replace(/\/functions$/, '/functions-triggers')}
                   slug={current.slug}
+                  privateDeployment={
+                    current.state === 'active' &&
+                    current.public_enabled === false &&
+                    current.idle_enabled === false &&
+                    current.idle_suspended === false &&
+                    current.target_deployment_id === null
+                      ? current.active_deployment_id
+                      : null
+                  }
                   canEdit={canEdit && !busy}
                 />
                 {driver && (

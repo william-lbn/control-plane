@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Neon Self-hosted Control API",
-    "version": "0.96.0",
+    "version": "0.98.0",
     "description": "Implemented self-hosted control API. M2 creation is enabled only when capability discovery reports its driver ready; unsupported SaaS Backend services remain disabled."
   },
   "servers": [
@@ -260,7 +260,13 @@
         "type": "object",
         "properties": {
           "cluster_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Display metadata only. The public site name when configured, an empty string for unconfigured managed sites, or the historical region label for a legacy deployment. Never use for authorization, tenant routing, or cluster verification."
+          },
+          "cluster_id_source": {
+            "type": "string",
+            "enum": ["site_name", "legacy_region", "unconfigured"],
+            "description": "Only site_name identifies an explicitly published display name. Older servers omit this property."
           },
           "observed_at": {
             "type": "string",
@@ -942,9 +948,8 @@
           },
           "region_id": {
             "type": "string",
-            "enum": [
-              "rke2-lab"
-            ]
+            "maxLength": 128,
+            "description": "For managed PostgreSQL, select the region of an enabled runtime or flavor from GET /api/v1/capabilities. Omitting the region requires a unique match for the major and flavor. Legacy PostgreSQL 16 retains its original regional restriction."
           },
           "postgres_version": {
             "type": "integer",
@@ -6286,6 +6291,11 @@
           "function_slug"
         ],
         "properties": {
+          "private_deployment_id": {
+            "type": "string",
+            "pattern": "^fdp_[a-f0-9]{16}$",
+            "description": "Private object delivery requires the exact active deployment ID at every enable. Omit for schedules and public targets."
+          },
           "type": {
             "type": "string",
             "enum": [
@@ -6391,6 +6401,11 @@
           "type"
         ],
         "properties": {
+          "private_deployment_id": {
+            "type": "string",
+            "pattern": "^fdp_[a-f0-9]{16}$",
+            "description": "Private object delivery requires the exact active deployment ID at every enable. Omit for schedules and public targets."
+          },
           "type": {
             "type": "string",
             "enum": [
@@ -6472,6 +6487,11 @@
           "updated_at"
         ],
         "properties": {
+          "private_deployment_id": {
+            "type": "string",
+            "pattern": "^fdp_[a-f0-9]{16}$",
+            "description": "Private object delivery requires the exact active deployment ID at every enable. Omit for schedules and public targets."
+          },
           "trigger_id": {
             "type": "string",
             "pattern": "^ftr_[a-f0-9]{24}$"
@@ -6599,6 +6619,15 @@
           "trigger"
         ],
         "properties": {
+          "private_object_events": {
+            "type": "boolean"
+          },
+          "object_events_enabled": {
+            "type": "boolean"
+          },
+          "private_policy_current": {
+            "type": "boolean"
+          },
           "trigger": {
             "$ref": "#/components/schemas/FunctionScheduleTrigger"
           }
@@ -6614,6 +6643,9 @@
           "scheduling_enabled"
         ],
         "properties": {
+          "private_object_events": {
+            "type": "boolean"
+          },
           "items": {
             "type": "array",
             "items": {
@@ -6659,6 +6691,94 @@
           "finished_at"
         ],
         "properties": {
+          "successful_attempt": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Last attempt with a matching completed 2xx request journal. Null when unconfirmed. The original request_event_id field remains the first attached attempt.",
+            "additionalProperties": false,
+            "required": [
+              "attempt",
+              "request_event_id",
+              "request_id",
+              "function_id",
+              "deployment_id",
+              "instance_id",
+              "channel",
+              "method",
+              "outcome",
+              "application_status",
+              "response_bytes",
+              "finished_at"
+            ],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3
+              },
+              "request_event_id": {
+                "type": "string",
+                "pattern": "^fre_[a-f0-9]{24}$"
+              },
+              "request_id": {
+                "type": "string",
+                "pattern": "^fti_[a-f0-9]{64}-[1-3]$"
+              },
+              "function_id": {
+                "type": "string",
+                "pattern": "^fnc_[a-f0-9]{16}$"
+              },
+              "deployment_id": {
+                "type": "string",
+                "pattern": "^fdp_[a-f0-9]{16}$"
+              },
+              "instance_id": {
+                "type": "string",
+                "pattern": "^fni_[a-f0-9]{16}$"
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "object_storage"
+                ]
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "POST"
+                ]
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "completed"
+                ]
+              },
+              "application_status": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 299
+              },
+              "response_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "finished_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "private_deployment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^fdp_[a-f0-9]{16}$",
+            "description": "Deployment bound at admission. The completed request is a separate receipt."
+          },
           "id": {
             "type": "string",
             "pattern": "^fti_[a-f0-9]{64}$"
@@ -11220,6 +11340,14 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "DSGA catalog token shared by the runtime, its regional flavors and GET compute-defaults."
+          },
+          "vm_size_options": {
+            "type": "array",
+            "uniqueItems": true,
+            "description": "Only for memory_scaling=vm. Each entry is a complete admissible CPU and memory combination. Never mix entries. Here bounds is the initial selection, not the minimum. If this list is missing on older servers, submit explicit inputs for server validation. An empty list disables VM creation.",
+            "items": {
+              "$ref": "#/components/schemas/PostgresRuntime/properties/bounds"
+            }
           },
           "default_bounds": {
             "$ref": "#/components/schemas/PostgresRuntime/properties/bounds",

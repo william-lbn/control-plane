@@ -90,12 +90,28 @@ func RunProxyAdapter(ctx context.Context) error {
 			return storage.request(ctx, http.MethodGet, "control/v1/tenant/"+tenant, nil)
 		}
 	}
-	service, err := adapter.New(config, adapterKubernetes{kube}, slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	enabled, err := sqlWakeConfigured()
+	if err != nil {
+		return err
+	}
+	// The original HTTP server keeps hooks and health checks but must not
+	// authenticate managed customers around the dedicated listener.
+	compat := config
+	compat.ManagedProbeOnly = enabled
+	service, err := adapter.New(compat, adapterKubernetes{kube}, slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err != nil {
 		return err
 	}
 	httpServer := &http.Server{Addr: env("NEON_ADAPTER_BIND", ":8080"), Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: timeout + 10*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	result := make(chan error, 1)
+	result := make(chan error, 2)
+	var sqlWakeHTTP *http.Server
+	if enabled {
+		sqlWakeHTTP, err = newSQLWakeAdapter(config, adapterKubernetes{kube}, slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+		if err != nil {
+			return err
+		}
+		go func() { result <- sqlWakeHTTP.ListenAndServeTLS("", "") }()
+	}
 	go func() { result <- httpServer.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
@@ -103,6 +119,14 @@ func RunProxyAdapter(ctx context.Context) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if sqlWakeHTTP != nil {
+		if stopErr := sqlWakeHTTP.Shutdown(shutdown); stopErr != nil {
+			_ = sqlWakeHTTP.Close()
+			if err == nil {
+				err = stopErr
+			}
+		}
+	}
 	if stopErr := httpServer.Shutdown(shutdown); stopErr != nil {
 		_ = httpServer.Close()
 		if err == nil {

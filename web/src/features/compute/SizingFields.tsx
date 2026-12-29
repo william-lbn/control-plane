@@ -1,7 +1,10 @@
 import { useId, useState } from 'react';
 import {
+  computeRequest,
   cpuTracks,
   creationCpuStep,
+  editingEqualRange,
+  editSizingField,
   fixedBounds,
   isFixedSize,
   matchesBirthRange,
@@ -16,6 +19,14 @@ import {
 } from './sizing';
 import type { BirthChoices, Bounds, ModeDrafts, computeInputHints } from './sizing';
 
+// A preset switch remounts this editor. Keep the two modes together with
+// the visible fields, but never restore a pending increase confirmation.
+export type SizingEditorState = {
+  fixed: boolean;
+  drafts: ModeDrafts;
+  manualMemory: boolean;
+};
+
 export function SizingFields({
   value,
   limits,
@@ -26,6 +37,7 @@ export function SizingFields({
   inputHints,
   cpuLocked = false,
   disabled,
+  initialEditor,
   onChange,
 }: {
   value: Bounds;
@@ -37,23 +49,37 @@ export function SizingFields({
   inputHints?: ReturnType<typeof computeInputHints>;
   cpuLocked?: boolean;
   disabled: boolean;
-  onChange: (bounds: Bounds) => void;
+  initialEditor?: SizingEditorState;
+  onChange: (bounds: Bounds, editor: SizingEditorState) => void;
 }) {
-  const [fixed, setFixed] = useState(isFixedSize(value));
+  const [modeFixed, setFixed] = useState(
+    initialEditor?.fixed ?? (isFixedSize(value) && !editingEqualRange(value)),
+  );
+  const memoryOnly = birth?.memoryOnly === true;
+  const fixed =
+    memoryOnly && Number.isFinite(value.min_memory_mib) && Number.isFinite(value.max_memory_mib)
+      ? value.min_memory_mib === value.max_memory_mib && !editingEqualRange(value)
+      : modeFixed;
+  const singleCPU = fixed || memoryOnly;
+  const selectable = memoryOnly && birth ? { ...limits, min_cpu_milli: birth.maxCPUFloor } : limits;
   const summaryId = useId();
   const helpId = useId();
   const description = `${summaryId} ${helpId}`;
-  const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits);
+  const choices = birth && memoryChoicesForMode(birth.ranges, fixed, limits, birth.fixedCPUOnly);
   const peers = !cpuLocked && birth ? (fixed ? inputHints?.fixed : inputHints?.auto) : undefined;
-  const memoryHints = choices && [...choices, ...(peers?.ranges ?? [])];
+  const memoryHints =
+    choices &&
+    [...choices, ...(peers?.ranges ?? [])].filter(
+      (p) => !memoryOnly || fixed || p.min_memory_mib < p.max_memory_mib,
+    );
   const cpuStep = cpuLocked ? undefined : creationCpuStep(birth?.cpuStepMilli);
   const tracks = birth && !cpuLocked ? cpuTracks(value, limits, fixed, birth) : [];
   const modes = sizingModes(limits, cpuLocked, birth);
   const issue = sizingIssue(value, limits, memoryStep, memoryTargets, cpuLocked, birth);
   const policy = { limits, memoryStep, memoryTargets, cpuLocked, birth };
-  const [drafts, setDrafts] = useState<ModeDrafts>({});
+  const [drafts, setDrafts] = useState<ModeDrafts>(initialEditor?.drafts ?? {});
   const [review, setReview] = useState(false);
-  const [manualMemory, setManualMemory] = useState(false);
+  const [manualMemory, setManualMemory] = useState(initialEditor?.manualMemory ?? false);
   const cpuOptions = useId();
   const lowMemoryOptions = useId();
   const highMemoryOptions = useId();
@@ -62,7 +88,7 @@ export function SizingFields({
   const cpuValues = [
     ...new Set(
       [
-        limits.min_cpu_milli,
+        memoryOnly ? birth?.maxCPUFloor : limits.min_cpu_milli,
         birth?.maxCPUFloor,
         defaults?.min_cpu_milli,
         defaults?.max_cpu_milli,
@@ -84,21 +110,21 @@ export function SizingFields({
   const undo = rememberedSizing(previous, fixed, policy);
   const initial = defaults && rememberedSizing(defaults, isFixedSize(defaults), policy);
   const change = sizingTransition(value, fixed, drafts, policy);
-  function edit(next: Bounds) {
+  function edit(next: Bounds, editor = { fixed, drafts, manualMemory }) {
     setPrevious(undefined);
     setReview(false);
-    onChange(next);
+    onChange(next, editor);
   }
   function reduceStart() {
     if (!smaller || disabled || review) return;
     setPrevious({ ...value });
-    onChange(smaller);
+    onChange(smaller, { fixed, drafts, manualMemory });
   }
   function restoreDefault() {
     if (!initial || disabled) return;
     setDrafts({});
     setFixed(isFixedSize(initial));
-    edit(initial);
+    edit(initial, { fixed: isFixedSize(initial), drafts: {}, manualMemory });
   }
   function selectMode(nextFixed: boolean, confirmed = false) {
     if (disabled || nextFixed === fixed || !change) return;
@@ -108,7 +134,7 @@ export function SizingFields({
     }
     setDrafts(change.drafts);
     setFixed(nextFixed);
-    edit(change.value);
+    edit(change.value, { fixed: nextFixed, drafts: change.drafts, manualMemory });
   }
   function field(
     key: keyof Bounds,
@@ -148,8 +174,9 @@ export function SizingFields({
           onChange={(event) => {
             // Preserve a typed zero as the beginning of a fractional vCPU.
             // A cleared field stays invalid until the user supplies a value.
-            const result = { ...value, [key]: event.currentTarget.valueAsNumber * scale };
-            edit(fixed ? fixedBounds(result) : result);
+            edit(
+              editSizingField(value, key, event.currentTarget.valueAsNumber * scale, fixed, birth),
+            );
           }}
         />
       </label>
@@ -170,7 +197,7 @@ export function SizingFields({
             固定规格
           </option>
           <option value="auto" disabled={!modes.auto}>
-            自动伸缩
+            {memoryOnly ? '自动伸缩（仅内存）' : '自动伸缩'}
           </option>
         </select>
       </label>
@@ -211,8 +238,9 @@ export function SizingFields({
                 step={step}
                 value={value[key]}
                 onChange={(event) => {
-                  const result = { ...value, [key]: event.currentTarget.valueAsNumber };
-                  edit(fixed ? fixedBounds(result) : result);
+                  edit(
+                    editSizingField(value, key, event.currentTarget.valueAsNumber, fixed, birth),
+                  );
                 }}
               />
             </label>
@@ -222,13 +250,13 @@ export function SizingFields({
       )}
       {field(
         'min_cpu_milli',
-        fixed ? 'CPU' : '最小 CPU',
-        fixed && birth ? birth.maxCPUFloor : limits.min_cpu_milli,
+        singleCPU ? 'CPU' : '最小 CPU',
+        singleCPU && birth ? birth.maxCPUFloor : limits.min_cpu_milli,
         limits.max_cpu_milli,
         cpuStep,
         1000,
       )}
-      {!fixed &&
+      {!singleCPU &&
         field(
           'max_cpu_milli',
           '最大 CPU',
@@ -282,7 +310,12 @@ export function SizingFields({
             value={choices.findIndex((p) => matchesBirthRange(value, [p]))}
             onChange={(event) => {
               const pair = choices[Number(event.target.value)];
-              if (pair) edit({ ...value, ...pair });
+              if (pair)
+                edit({
+                  ...computeRequest(value),
+                  min_memory_mib: pair.min_memory_mib,
+                  max_memory_mib: pair.max_memory_mib,
+                });
             }}
           >
             {!matchesBirthRange(value, choices) && (
@@ -368,14 +401,20 @@ export function SizingFields({
           {issue ? issue.message : sizingSummary(value)}
         </p>
         <div id={helpId}>
-          <p>当前规格范围为 {resourceRange(limits)}。</p>
+          <p>当前规格范围为 {resourceRange(selectable)}。</p>
           {!fixed && !issue && isFixedSize(value) && (
             <p>上下限相同，当前资源将保持固定。拉开允许的上下限即可自动伸缩。</p>
           )}
           {!!peers?.cpu.length && (
             <p>也可填写同地域其他规格的 CPU 和内存。匹配后请手动切换，填写值会保留。</p>
           )}
-          {birth?.fixedCPUOnly && (
+          {memoryOnly && (
+            <p>
+              CPU 在创建后保持所选值。
+              {fixed ? '内存也保持固定。' : '只有内存随负载在所选范围内调整。'}
+            </p>
+          )}
+          {birth?.fixedCPUOnly && !memoryOnly && (
             <p>可在创建时自选 CPU，启动后保持所选值。内存需要匹配已验证的启动规格。</p>
           )}
           {!review && smaller && (
@@ -396,7 +435,9 @@ export function SizingFields({
           )}
           {cpuStep !== undefined && !tracks.length && <p>CPU 每次可调整 {cpuStep / 1000} vCPU。</p>}
           {birth && birth.maxCPUFloor > limits.min_cpu_milli && (
-            <p>CPU 上限至少为 {birth.maxCPUFloor / 1000} vCPU。</p>
+            <p>
+              {memoryOnly ? 'CPU 至少为' : 'CPU 上限至少为'} {birth.maxCPUFloor / 1000} vCPU。
+            </p>
           )}
           {cpuLocked && <p>此实例沿用创建时的 CPU 边界。</p>}
           {memoryTargets && (
@@ -407,8 +448,14 @@ export function SizingFields({
           )}
           {!modes.fixed && <p>当前边界不支持固定规格。</p>}
           {!modes.auto && <p>当前可选组合不支持自动伸缩。</p>}
-          {!fixed && !issue && !isFixedSize(value) && (
-            <p>系统根据负载在所选范围内自动调整 CPU 或内存，上下限相同的资源保持固定。</p>
+          {!memoryOnly && !fixed && !issue && !isFixedSize(value) && (
+            <p>
+              {value.min_cpu_milli === value.max_cpu_milli
+                ? 'CPU 保持固定，只有内存可在所选范围内调整。'
+                : value.min_memory_mib === value.max_memory_mib
+                  ? '内存保持固定，只有 CPU 可在所选范围内调整。'
+                  : 'CPU 和内存各自使用所选范围，调整时不会超出各自的上限。'}
+            </p>
           )}
         </div>
       </div>

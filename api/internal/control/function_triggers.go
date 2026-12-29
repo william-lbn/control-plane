@@ -31,21 +31,23 @@ type functionTriggerStorage struct {
 var functionTriggerID = regexp.MustCompile(`^ftr_[a-f0-9]{24}$`)
 
 type functionTriggerView struct {
-	ID        string                  `json:"trigger_id"`
-	Type      string                  `json:"type"`
-	Name      string                  `json:"name"`
-	Slug      string                  `json:"function_slug"`
-	Path      string                  `json:"function_path"`
-	Schedule  functionTriggerSchedule `json:"schedule,omitzero"`
-	Storage   *functionTriggerStorage `json:"storage_object_created,omitempty"`
-	Enabled   bool                    `json:"enabled"`
-	Version   string                  `json:"version_token"`
-	Next      *time.Time              `json:"next_run_at"`
-	Inherited bool                    `json:"inherited"`
-	Created   time.Time               `json:"created_at"`
-	Updated   time.Time               `json:"updated_at"`
+	PrivateDeployment string                  `json:"private_deployment_id,omitempty"`
+	ID                string                  `json:"trigger_id"`
+	Type              string                  `json:"type"`
+	Name              string                  `json:"name"`
+	Slug              string                  `json:"function_slug"`
+	Path              string                  `json:"function_path"`
+	Schedule          functionTriggerSchedule `json:"schedule,omitzero"`
+	Storage           *functionTriggerStorage `json:"storage_object_created,omitempty"`
+	Enabled           bool                    `json:"enabled"`
+	Version           string                  `json:"version_token"`
+	Next              *time.Time              `json:"next_run_at"`
+	Inherited         bool                    `json:"inherited"`
+	Created           time.Time               `json:"created_at"`
+	Updated           time.Time               `json:"updated_at"`
 }
 type functionTriggerInput struct {
+	PrivateDeployment      *string                  `json:"private_deployment_id,omitempty"`
 	Type                   string                   `json:"type"`
 	Name                   *string                  `json:"name,omitempty"`
 	Slug                   *string                  `json:"function_slug,omitempty"`
@@ -83,20 +85,20 @@ type triggerMutationReceipt struct {
 	Trigger *functionTriggerView `json:"trigger,omitempty"`
 }
 
-const functionTriggerColumns = `t.id,t.type,t.name,f.slug,t.function_path,COALESCE(t.cron,''),t.enabled,t.generation::text,t.next_run_at,(t.origin_branch_id<>t.branch_id),t.created_at,t.updated_at,t.bucket_name,t.key_prefix`
+const functionTriggerColumns = `t.id,t.type,t.name,f.slug,t.function_path,COALESCE(t.cron,''),t.enabled,t.generation::text,t.next_run_at,(t.origin_branch_id<>t.branch_id),t.created_at,t.updated_at,t.bucket_name,t.key_prefix,COALESCE(t.private_deployment_id,'')`
 const functionTriggerFrom = ` FROM function_triggers t JOIN function_definitions f ON f.id=t.function_id AND f.project_id=t.project_id AND f.branch_id=t.branch_id WHERE t.project_id=$1 AND t.branch_id=$2`
 
 func scanFunctionTrigger(row pgx.Row) (functionTriggerView, error) {
 	var value functionTriggerView
 	var bucket, prefix *string
-	err := row.Scan(&value.ID, &value.Type, &value.Name, &value.Slug, &value.Path, &value.Schedule.Cron, &value.Enabled, &value.Version, &value.Next, &value.Inherited, &value.Created, &value.Updated, &bucket, &prefix)
+	err := row.Scan(&value.ID, &value.Type, &value.Name, &value.Slug, &value.Path, &value.Schedule.Cron, &value.Enabled, &value.Version, &value.Next, &value.Inherited, &value.Created, &value.Updated, &bucket, &prefix, &value.PrivateDeployment)
 	if bucket != nil && prefix != nil {
 		value.Storage = &functionTriggerStorage{Bucket: *bucket, Prefix: *prefix}
 	}
 	return value, err
 }
 func (s *server) functionSchedulesEnabled() bool {
-	return s.functions != nil && functionPublicOrigin() != "" && os.Getenv("NEON_FUNCTION_SCHEDULES_ENABLED") == "true"
+	return !privateObjectMode() && s.functions != nil && functionPublicOrigin() != "" && os.Getenv("NEON_FUNCTION_SCHEDULES_ENABLED") == "true"
 }
 
 func (s *server) functionTriggers(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +122,17 @@ func (s *server) functionTriggers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("ETag", `"`+value.Version+`"`)
-		jsonResponse(w, 200, record{"trigger": value})
+		available := s.objectDispatchAvailable(r.Context())
+		current := false
+		if available && privateObjectMode() && value.PrivateDeployment != "" {
+			if err = s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM function_triggers t JOIN function_private_object_targets h
+    ON h.function_id=t.function_id AND h.trigger_id=t.id AND h.deployment_id=t.private_deployment_id AND h.policy_revision=t.private_policy_revision
+    WHERE t.project_id=$1 AND t.branch_id=$2 AND t.id=$3 AND t.generation::text=$4 AND t.state='ready' AND t.enabled)`, project, branch, id, value.Version).Scan(&current); err != nil {
+				fail(w, r, 503, "metadata_unavailable", "Could not confirm private policy")
+				return
+			}
+		}
+		jsonResponse(w, 200, record{"trigger": value, "object_events_enabled": available, "private_object_events": privateObjectMode(), "private_policy_current": current})
 		return
 	}
 	limit, ok := functionReadLimit(w, r)
@@ -156,7 +168,7 @@ func (s *server) functionTriggers(w http.ResponseWriter, r *http.Request) {
 		items = items[:limit]
 		next = items[len(items)-1].ID
 	}
-	jsonResponse(w, 200, record{"items": items, "next_after": next, "limit": limit, "scheduling_enabled": s.functionSchedulesEnabled(), "object_events_enabled": s.functionObjectEventsEnabled()})
+	jsonResponse(w, 200, record{"items": items, "next_after": next, "limit": limit, "scheduling_enabled": s.functionSchedulesEnabled(), "object_events_enabled": s.objectDispatchAvailable(r.Context()), "private_object_events": privateObjectMode()})
 }
 
 func writeTriggerReceipt(w http.ResponseWriter, value triggerMutationReceipt) {
@@ -261,6 +273,7 @@ func (s *server) mutateFunctionTrigger(w http.ResponseWriter, r *http.Request) {
 	}
 	value := functionTriggerView{Type: input.Type, Path: "/", Enabled: true}
 	var functionID string
+	var policyRevision int64
 	if id != "" {
 		value, err = scanFunctionTrigger(tx.QueryRow(r.Context(), `SELECT `+functionTriggerColumns+functionTriggerFrom+` AND t.id=$3 AND t.state='ready' FOR UPDATE OF t`, project, branch, id))
 		if isNoRows(err) {
@@ -304,6 +317,16 @@ func (s *server) mutateFunctionTrigger(w http.ResponseWriter, r *http.Request) {
 		if !triggers.ValidName(value.Name) || !functions.ValidSlug(value.Slug) || !triggers.ValidPath(value.Path) {
 			fail(w, r, 422, "invalid_trigger", "Valid name, target slug and application path required")
 			return
+		}
+		// Every private enable, including an edit, must name the exact deployment.
+		// Pausing or deleting never requires a healthy runtime.
+		value.PrivateDeployment = ""
+		if input.PrivateDeployment != nil {
+			if value.Type != "storage_object_created" || !value.Enabled || !functionDeploymentID.MatchString(*input.PrivateDeployment) {
+				fail(w, r, 422, "invalid_private_deployment", "Specify the active deployment only for an enabled private object trigger")
+				return
+			}
+			value.PrivateDeployment = *input.PrivateDeployment
 		}
 		if value.Type == "schedule" {
 			if input.Storage != nil {
@@ -353,9 +376,19 @@ func (s *server) mutateFunctionTrigger(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if value.Enabled {
-			identity, e := readFunctionHTTPIdentity(r.Context(), tx, branch, value.Slug)
+			if _, e := lockObjectMode(r.Context(), tx, false); e != nil {
+				fail(w, r, 409, "object_mode_transition", "Trigger mode unavailable")
+				return
+			}
+			if value.PrivateDeployment != "" {
+				if e := tx.QueryRow(r.Context(), `SELECT object_revision FROM function_http_policies WHERE function_id=$1 AND object_revision IS NOT NULL FOR SHARE`, functionID).Scan(&policyRevision); e != nil {
+					fail(w, r, 409, "private_policy_required", "Explicitly save the private policy before enabling")
+					return
+				}
+			}
+			identity, e := readTriggerIdentity(r.Context(), tx, branch, value.Slug, value.Type, value.PrivateDeployment, policyRevision)
 			if e != nil || identity.ID != functionID {
-				fail(w, r, 409, "function_not_exposed", "Enabled schedule requires a currently authorized HTTP Function")
+				fail(w, r, 409, "function_not_exposed", "Trigger requires an authorized Function matching the site delivery mode and deployment")
 				return
 			}
 		}
@@ -395,7 +428,7 @@ func (s *server) mutateFunctionTrigger(w http.ResponseWriter, r *http.Request) {
 			bucket = value.Storage.Bucket
 			prefix = value.Storage.Prefix
 		}
-		_, err = tx.Exec(r.Context(), `INSERT INTO function_triggers(branch_id,id,project_id,org_id,function_id,actor_id,origin_branch_id,type,name,function_path,cron,enabled,next_run_at,bucket_name,key_prefix) VALUES($1,$2,$3,$4,$5,$6,$1,$7,$8,$9,$10,$11,$12,$13,$14)`, branch, id, project, org, functionID, actor, value.Type, value.Name, value.Path, cron, value.Enabled, triggerNext(value, now), bucket, prefix)
+		_, err = tx.Exec(r.Context(), `INSERT INTO function_triggers(branch_id,id,project_id,org_id,function_id,actor_id,origin_branch_id,type,name,function_path,cron,enabled,next_run_at,bucket_name,key_prefix,private_deployment_id,private_policy_revision) VALUES($1,$2,$3,$4,$5,$6,$1,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15,''),NULLIF($16::bigint,0))`, branch, id, project, org, functionID, actor, value.Type, value.Name, value.Path, cron, value.Enabled, triggerNext(value, now), bucket, prefix, value.PrivateDeployment, policyRevision)
 		receipt.Status = 201
 	} else if r.Method == http.MethodDelete {
 		err = tx.QueryRow(r.Context(), `UPDATE function_triggers SET state='deleted',enabled=false,next_run_at=NULL,generation=generation+1,deleted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE branch_id=$1 AND id=$2 RETURNING generation::text`, branch, id).Scan(&receipt.Version)
@@ -408,7 +441,7 @@ func (s *server) mutateFunctionTrigger(w http.ResponseWriter, r *http.Request) {
 			bucket = value.Storage.Bucket
 			prefix = value.Storage.Prefix
 		}
-		_, err = tx.Exec(r.Context(), `UPDATE function_triggers SET function_id=$3,actor_id=$4,origin_branch_id=branch_id,name=$5,function_path=$6,cron=$7,enabled=$8,next_run_at=$9,bucket_name=$10,key_prefix=$11,generation=generation+1,updated_at=clock_timestamp() WHERE branch_id=$1 AND id=$2`, branch, id, functionID, actor, value.Name, value.Path, cron, value.Enabled, triggerNext(value, now), bucket, prefix)
+		_, err = tx.Exec(r.Context(), `UPDATE function_triggers SET function_id=$3,actor_id=$4,origin_branch_id=branch_id,name=$5,function_path=$6,cron=$7,enabled=$8,next_run_at=$9,bucket_name=$10,key_prefix=$11,private_deployment_id=NULLIF($12,''),private_policy_revision=NULLIF($13::bigint,0),generation=generation+1,updated_at=clock_timestamp() WHERE branch_id=$1 AND id=$2`, branch, id, functionID, actor, value.Name, value.Path, cron, value.Enabled, triggerNext(value, now), bucket, prefix, value.PrivateDeployment, policyRevision)
 	}
 	if err != nil {
 		var pgerr *pgconn.PgError
@@ -520,7 +553,17 @@ func (s *server) functionTriggerInvocations(w http.ResponseWriter, r *http.Reque
 		match = " AND i.id=$7 AND i.object_event_id=$8 AND i.parent_invocation_id IS NULL"
 		args = append(args, storageEventInvocationID(project, branch, eventID, id), eventID)
 	}
-	items, err := s.many(r.Context(), `SELECT i.id,i.id AS version_token,i.trigger_id,i.trigger_generation::text AS trigger_version_token,i.scheduled_at,i.state,i.attempts,i.request_event_id,i.application_status,i.response_bytes,i.error_code,i.admitted_at,i.started_at,i.finished_at,COALESCE(i.snapshot->>'type','schedule') AS type,i.object_event_id,i.parent_invocation_id,COALESCE(i.snapshot->>'logical_invocation_id',i.id) AS logical_invocation_id,i.snapshot->'object' AS object,
+	items, err := s.many(r.Context(), `SELECT i.id,i.id AS version_token,i.trigger_id,i.trigger_generation::text AS trigger_version_token,i.scheduled_at,i.state,i.attempts,i.request_event_id,i.application_status,i.response_bytes,i.error_code,i.admitted_at,i.started_at,i.finished_at,COALESCE(i.snapshot->>'type','schedule') AS type,i.object_event_id,i.parent_invocation_id,COALESCE(i.snapshot->>'logical_invocation_id',i.id) AS logical_invocation_id,i.snapshot->'object' AS object,i.snapshot->>'private_deployment_id' AS private_deployment_id,
+ (SELECT jsonb_build_object('attempt',a.attempt,'request_event_id',e.id,'request_id',e.request_id,'function_id',e.function_id,
+ 'deployment_id',e.deployment_id,'instance_id',e.instance_id,'channel',e.channel,'method',e.method,'outcome',e.outcome,
+ 'application_status',e.application_status,'response_bytes',e.response_bytes,'finished_at',e.finished_at)
+ FROM function_trigger_delivery_attempts a JOIN function_request_events e ON e.id=a.request_event_id
+ AND e.project_id=a.project_id AND e.branch_id=a.branch_id AND e.function_id=i.function_id
+ WHERE a.project_id=i.project_id AND a.branch_id=i.branch_id AND a.invocation_id=i.id
+ AND a.attempt=i.attempts AND e.request_id=i.id||'-'||a.attempt::text
+ AND e.channel='object_storage' AND e.method='POST' AND e.outcome='completed' AND e.finished_at IS NOT NULL
+ AND i.state='succeeded' AND e.application_status BETWEEN 200 AND 299
+ AND e.application_status=i.application_status AND e.response_bytes=i.response_bytes) AS successful_attempt,
  EXISTS(SELECT 1 FROM function_trigger_invocations c WHERE c.parent_invocation_id=COALESCE(i.parent_invocation_id,i.id) AND c.state='succeeded') AS redrive_succeeded,
  EXISTS(SELECT 1 FROM function_trigger_invocations c WHERE c.parent_invocation_id=COALESCE(i.parent_invocation_id,i.id) AND c.state IN ('queued','dispatching')) AS redrive_active,
  (SELECT count(*) FROM function_trigger_invocations c WHERE c.parent_invocation_id=COALESCE(i.parent_invocation_id,i.id)) AS redrive_count

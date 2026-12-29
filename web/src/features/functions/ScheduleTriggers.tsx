@@ -40,6 +40,7 @@ type Page<T> = {
   scheduling_enabled?: boolean;
   original_object_event_id?: string;
   object_events_enabled?: boolean;
+  private_object_events?: boolean;
 };
 type Mutation = {
   id: string;
@@ -55,10 +56,12 @@ type Mutation = {
 export function ScheduleTriggers({
   path,
   slug,
+  privateDeployment,
   canEdit,
 }: {
   path: string;
   slug: string;
+  privateDeployment: string | null;
   canEdit: boolean;
 }) {
   const [items, setItems] = useState<Trigger[]>([]),
@@ -78,6 +81,7 @@ export function ScheduleTriggers({
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [pending, setPending] = useState<Mutation | null>(null);
+  const [privateOnly, setPrivateOnly] = useState(false);
   const [eventInput, setEventInput] = useState('');
   const [matchedEvent, setMatchedEvent] = useState('');
   const epoch = useRef(0);
@@ -91,6 +95,7 @@ export function ScheduleTriggers({
     setCursor(data.next_after);
     setEnabled(!!data.scheduling_enabled);
     setObjectEnabled(!!data.object_events_enabled);
+    setPrivateOnly(data.private_object_events === true);
   };
   const history = async (id: string, after?: string, eventID = '') => {
     const generation = epoch.current;
@@ -157,6 +162,7 @@ export function ScheduleTriggers({
     setPrefix('');
     setAck(false);
     setObjectEnabled(false);
+    setPrivateOnly(false);
     setBusy(true);
     api<Page<Trigger>>(path + '?limit=100')
       .then((data) => {
@@ -165,6 +171,7 @@ export function ScheduleTriggers({
           setCursor(data.next_after);
           setEnabled(!!data.scheduling_enabled);
           setObjectEnabled(!!data.object_events_enabled);
+          setPrivateOnly(data.private_object_events === true);
         }
       })
       .catch((e) => {
@@ -255,6 +262,7 @@ export function ScheduleTriggers({
               : {
                   storage_object_created: { bucket_name: bucket, prefix },
                   acknowledge_at_least_once: ack,
+                  ...(active && privateOnly ? { private_deployment_id: privateDeployment } : {}),
                 }),
             enabled: active,
           });
@@ -460,7 +468,14 @@ export function ScheduleTriggers({
             {type === 'schedule'
               ? '五个数字字段：分、时、日、月、星期；支持 *、列表、范围和步长。最短一分钟。'
               : '上传、覆盖、复制和 multipart 完成会发布事件；仅修改元数据或上传未完成的分片不触发。需要已启用的 Object Storage，桶名按名称订阅。'}{' '}
-            无查询参数。启用前须开放函数 HTTP 策略。应用应以 invocation_id 去重。
+            无查询参数。应用应以 invocation_id 去重。{' '}
+            {type === 'storage_object_created' && privateOnly
+              ? privateDeployment
+                ? '私有对象事件只投递给当前部署 ' +
+                  privateDeployment +
+                  '。更新部署或重新保存入口策略后须重新确认。'
+                : '请先在 HTTP 策略中保存关闭公开访问和自动休眠的设置，并确认函数已在运行。'
+              : '启用前须开放函数 HTTP 策略。'}
           </p>
           <button disabled={busy || !!pending}>
             {type === 'schedule'
@@ -474,7 +489,11 @@ export function ScheduleTriggers({
               <button
                 type="button"
                 disabled={
-                  busy || !!pending || (type === 'schedule' ? !enabled : !objectEnabled || !ack)
+                  busy ||
+                  !!pending ||
+                  (type === 'schedule'
+                    ? !enabled
+                    : !objectEnabled || !ack || (privateOnly && !privateDeployment))
                 }
                 onClick={() => change('PATCH', true)}
               >

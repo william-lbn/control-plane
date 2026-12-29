@@ -1,14 +1,10 @@
 import type { Project, PostgresRuntime, IdlePolicy } from '../../api';
+import { matchesDefaultRuntime } from '../../api/projectDefaults.ts';
 import type { ProjectComputeDefaults } from '../../api/projectDefaults';
 import { idleIssue, idleLimits, idleRequest, idleTimeoutAllowed } from '../compute/idlePolicy.ts';
+import { validVMChoice } from '../compute/vmSizing.ts';
 import type { Bounds } from '../compute/sizing';
-import {
-  canCreateRuntime,
-  computeRequest,
-  usesPublishedBounds,
-  validBirthSizing,
-  validSizing,
-} from '../compute/sizing.ts';
+import { computeRequest, validBirthSizing, validSizing } from '../compute/sizing.ts';
 
 type ProjectScope = Pick<
   Project,
@@ -75,7 +71,7 @@ export function creationIdleIssue(
     value.lifecycle.idle_timeout_seconds <= 0 ||
     !idleLimits(cap) ||
     !idleLimits(other) ||
-    (inheritSizing &&
+    ((inheritSizing || (runtime.flavor_id === '' && !value.stale)) &&
       (cap.enabled !== other.enabled ||
         cap.can_disable !== other.can_disable ||
         cap.reason !== other.reason ||
@@ -109,12 +105,8 @@ export function endpointComputeFields(
     !value ||
     !canCreateEndpoint(project, value.project_id) ||
     !matchesEndpointProject(project, value) ||
-    !runtime?.flavor_id ||
-    runtime.catalog_version !== value.catalog_version ||
-    runtime.postgres_version !== project.postgres_version ||
-    runtime.region_id !== project.region_id ||
-    !usesPublishedBounds(runtime) ||
-    !canCreateRuntime(runtime) ||
+    !runtime ||
+    !matchesDefaultRuntime(value, runtime) ||
     !!creationIdleIssue(value, runtime, idle, draft === null)
   )
     return undefined;
@@ -131,7 +123,8 @@ export function endpointComputeFields(
   }
   if (!validBirthSizing(draft, runtime)) return undefined;
   return {
-    flavor_id: runtime.flavor_id,
+    // Autoscaling alone is an explicit override for an unnamed release.
+    ...(runtime.flavor_id ? { flavor_id: runtime.flavor_id } : {}),
     autoscaling: computeRequest(draft),
     catalog_version,
     ...(idle === null && value.lifecycle ? { lifecycle_revision: value.revision } : override),
@@ -140,6 +133,7 @@ export function endpointComputeFields(
 
 export function validLegacyBounds(value: Bounds, runtime?: PostgresRuntime) {
   const { min_cpu_milli, max_cpu_milli, min_memory_mib, max_memory_mib } = value;
+  if (runtime?.memory_scaling === 'vm') return validVMChoice(value, runtime);
   if (runtime) return validSizing(value, runtime.bounds, runtime.memory_slot_mib);
   return (
     Object.values(computeRequest(value)).every((n) => Number.isSafeInteger(n) && n > 0) &&

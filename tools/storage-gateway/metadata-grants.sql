@@ -26,3 +26,5 @@ GRANT INSERT ON storage_event_branches TO :"gateway_role";
 GRANT UPDATE(endpoint_id,database_name,timeline_id,generation,dirty,error_code,updated_at) ON storage_event_branches TO :"gateway_role";
 -- Existing native presigned-upload completion appends its audit event.
 GRANT INSERT(actor_id,action,resource_type,resource_id,outcome,request_id) ON audit_events TO :"gateway_role";
+-- Migration 900000112. No access to policy owners, requests, or policy writes.
+GRANT SELECT ON function_object_event_mode,function_private_object_targets TO :"gateway_role";

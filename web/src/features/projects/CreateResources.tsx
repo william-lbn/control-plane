@@ -20,6 +20,7 @@ import {
   idleRequest,
   idleSummary,
 } from '../compute/idlePolicy';
+import { vmChoiceKey, vmChoices } from '../compute/vmSizing';
 import { SizingFields } from '../compute/SizingFields';
 import {
   availabilityLabel,
@@ -35,7 +36,7 @@ import {
   publishedComputeChoices,
   usesPublishedBounds,
   validBirthSizing,
-  validSizing,
+  isFixedSize,
 } from '../compute/sizing';
 import type { Bounds } from '../compute/sizing';
 import {
@@ -274,7 +275,7 @@ export function CreateResource({
       });
     return () => controller.abort();
   }, [kind]);
-  const resourceLimits = selectedRuntime?.bounds;
+  const presets = selectedRuntime?.memory_scaling === 'vm' ? vmChoices(selectedRuntime) : undefined;
   const managedRuntime =
     selectedRuntime && usesPublishedBounds(selectedRuntime) ? selectedRuntime : undefined;
   const chosen = inheriting ? defaults.preview?.runtime : selectedRuntime;
@@ -417,7 +418,7 @@ export function CreateResource({
       }
       const valid = usesPublishedBounds(current)
         ? validBirthSizing(bounds, current)
-        : validSizing(bounds, current.bounds, current.memory_slot_mib);
+        : validLegacyBounds(bounds, current);
       setRuntimeKey(key);
       if (!valid) resetKey();
       setRuntimeRevision((n) => n + 1);
@@ -674,7 +675,7 @@ export function CreateResource({
                 <p role="status">
                   {defaults.preview.value.inherited ? '项目沿用平台默认值' : '项目默认值'}
                   {' · '}
-                  {defaults.preview.value.flavor_id}
+                  {defaults.preview.value.flavor_id || '单一规格'}
                   {' · '}
                   {sizingSummary(defaults.preview.value.autoscaling)}
                 </p>
@@ -1031,13 +1032,55 @@ export function CreateResource({
               <div className="form-grid create-bounds">
                 <p className="subtle-note">
                   上下限相同表示固定大小。按 mCPU 和 MiB 填写，最小值不能超过最大值。
-                  {resourceLimits && <> 当前范围为 {resourceRange(resourceLimits)}。</>}
+                  {selectedRuntime &&
+                    (presets
+                      ? ' 可直接选用下方规格，或输入对应的 CPU 与内存组合。'
+                      : ' 当前服务未提供规格列表，提交时将校验 CPU 与内存组合。')}
                   {kind === 'branch' &&
                     !selectedRuntime &&
                     (runtimes.length
                       ? ' 此项目暂无可创建的规格，可取消同时创建计算节点。'
                       : ' 当前没有可用的默认范围，请填写四项资源值。')}
                 </p>
+                {presets && (
+                  <label>
+                    计算规格
+                    <select
+                      aria-label="计算规格"
+                      disabled={sizingDisabled}
+                      value={
+                        presets.some((item) => vmChoiceKey(item) === vmChoiceKey(bounds))
+                          ? vmChoiceKey(bounds)
+                          : ''
+                      }
+                      onChange={(event) => {
+                        const option = presets.find(
+                          (item) => vmChoiceKey(item) === event.target.value,
+                        );
+                        if (option) changeBounds(computeRequest(option));
+                      }}
+                    >
+                      <option value="" disabled>
+                        请选择完整组合或继续填写
+                      </option>
+                      {[true, false].map((fixed) => {
+                        const entries = presets.filter((item) => isFixedSize(item) === fixed);
+                        const label = fixed ? '固定规格' : '自动伸缩';
+                        return (
+                          entries.length > 0 && (
+                            <optgroup key={label} label={label}>
+                              {entries.map((item) => (
+                                <option key={vmChoiceKey(item)} value={vmChoiceKey(item)}>
+                                  {sizingSummary(item)}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )
+                        );
+                      })}
+                    </select>
+                  </label>
+                )}
                 {(
                   [
                     ['min_cpu_milli', '最小 CPU'],
@@ -1055,8 +1098,7 @@ export function CreateResource({
                         required
                         aria-label={label}
                         value={Number.isFinite(bounds[key]) ? bounds[key] : ''}
-                        min={cpu ? resourceLimits?.min_cpu_milli : resourceLimits?.min_memory_mib}
-                        max={cpu ? resourceLimits?.max_cpu_milli : resourceLimits?.max_memory_mib}
+                        min={cpu ? 1 : (selectedRuntime?.memory_slot_mib ?? 1)}
                         step={cpu ? undefined : selectedRuntime?.memory_slot_mib}
                         disabled={sizingDisabled}
                         onChange={(event) =>
@@ -1069,7 +1111,11 @@ export function CreateResource({
                 {sizingValid ? (
                   <p role="status">{sizingSummary(bounds)}</p>
                 ) : (
-                  <p role="alert">请按当前规格填写四个正整数，并核对上下限及内存步长。</p>
+                  <p role="alert">
+                    {presets
+                      ? '当前组合不可用。请从计算规格中选择一组匹配的 CPU 和内存值。'
+                      : '请填写四个正整数，并核对上下限及内存步长。'}
+                  </p>
                 )}
               </div>
             ))}

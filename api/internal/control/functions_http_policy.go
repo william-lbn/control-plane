@@ -19,6 +19,12 @@ func functionPublicOrigin() string {
 }
 func validateFunctionPublicOrigin() error {
 	value := os.Getenv("NEON_FUNCTIONS_PUBLIC_ORIGIN")
+	if raw := os.Getenv("NEON_FUNCTION_OBJECT_EVENTS_PRIVATE_ONLY"); raw != "" && raw != "false" && raw != "true" {
+		return errFunctionsPlatform
+	}
+	if privateObjectMode() && (value != "" || os.Getenv("NEON_FUNCTION_SCHEDULES_ENABLED") == "true") {
+		return errFunctionsPlatform
+	}
 	if value == "" {
 		return nil
 	}
@@ -98,7 +104,10 @@ func (s *server) functionHTTPPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	_, e = tx.Exec(r.Context(), `UPDATE function_definitions SET version=version+1,idle_timeout_seconds=$2,updated_at=now() WHERE id=$1`, id, input.Timeout)
 	if e == nil {
-		_, e = tx.Exec(r.Context(), `INSERT INTO function_http_policies(function_id,public_enabled,idle_enabled,actor_id) VALUES($1,$2,$3,$4) ON CONFLICT(function_id) DO UPDATE SET public_enabled=$2,idle_enabled=$3,actor_id=$4,updated_at=now()`, id, input.Public, input.Idle, userFrom(r).ID)
+		_, e = tx.Exec(r.Context(), `INSERT INTO function_http_policies(function_id,public_enabled,idle_enabled,actor_id,object_revision)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT(function_id) DO UPDATE
+ SET public_enabled=$2,idle_enabled=$3,actor_id=$4,object_revision=$5,
+ idle_suspended=(function_http_policies.idle_suspended AND $2 AND $3 AND $6),updated_at=now()`, id, input.Public, input.Idle, userFrom(r).ID, current+1, state == "suspended")
 	}
 	response, _ = json.Marshal(record{"function_id": id, "version_token": strconv.FormatInt(current+1, 10), "public_enabled": input.Public, "idle_enabled": input.Idle, "idle_timeout_seconds": input.Timeout})
 	if e == nil {

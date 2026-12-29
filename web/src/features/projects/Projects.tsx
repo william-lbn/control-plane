@@ -13,7 +13,7 @@ import type {
   Project,
 } from '../../api';
 import { fmt, short, stateLabel, status, PageHeading, Empty } from '../../shared/ui';
-import { publishedComputeChoices } from '../compute/sizing';
+import { canCreateRuntime, publishedComputeChoices } from '../compute/sizing';
 import { Compute } from '../compute/Compute';
 import { Monitoring } from '../monitoring/Monitoring';
 import { Connections } from '../connect/Connections';
@@ -43,6 +43,15 @@ export function Projects({
   const [items, setItems] = useState<Project[] | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [trash, setTrash] = useState(false);
+  const offers = publishedComputeChoices(capabilities).filter(canCreateRuntime);
+  const open = capabilities?.features.project_create?.enabled && offers.length > 0;
+  const createMessage = !canCreate
+    ? '当前账号没有在该组织创建项目的权限。'
+    : !capabilities
+      ? '正在获取可用的 PostgreSQL 版本和计算规格…'
+      : !open
+        ? '当前没有开放的计算规格。请稍后刷新或联系站点管理员。'
+        : '选择 PostgreSQL 版本和计算规格。提交前可调整资源，创建进度可在操作记录中查看。';
   useEffect(() => {
     api<Page<Project>>(
       `/api/v1/organizations/${encodeURIComponent(organizationId)}/projects?deleted=${trash}`,
@@ -59,8 +68,8 @@ export function Projects({
         action={
           <button
             className="button primary"
-            disabled={!canCreate || !capabilities?.features.project_create?.enabled}
-            title={capabilities?.features.project_create?.reason || '能力检查中'}
+            disabled={!canCreate || !open}
+            title={createMessage}
             onClick={() => setShowCreate(true)}
           >
             ＋ 创建项目
@@ -81,15 +90,8 @@ export function Projects({
       <div className="notice">
         <span>◉</span>
         <div>
-          <strong>
-            {capabilities?.features.project_create?.enabled
-              ? 'Go 原生创建已开放'
-              : '创建能力未开放'}
-          </strong>
-          <p>
-            项目创建由 Go Worker 完成，操作步骤持久记录。当前单副本实验环境仍需按生产 Gate
-            验证高可用、权限与备份。
-          </p>
+          <strong>{open && canCreate ? '可选计算规格 · ' + offers.length : '创建项目'}</strong>
+          <p role="status">{createMessage}</p>
         </div>
       </div>
       <div className="section-header">
@@ -306,7 +308,11 @@ export function ProjectWorkspace({
               title={
                 project.branch_compute_mode === 'unavailable'
                   ? '当前项目无法创建分支'
-                  : capabilities?.features.branch_create?.reason
+                  : !canEdit
+                    ? '当前账号无分支编辑权限'
+                    : capabilities?.features.branch_create?.enabled
+                      ? '从已有分支创建'
+                      : '当前站点未开放创建分支'
               }
               onClick={() => setShowCreateBranch(true)}
             >

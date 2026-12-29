@@ -32,16 +32,47 @@ func defaults(bounds *createBounds) createBounds {
 	return *bounds
 }
 
-// Preserve historical integer profiles. Fractional preview profiles follow the
-// verified agent compute unit (250m / 1Gi) and this cluster's 3Gi ceiling.
+// These are the existing compatibility limits of the original VM protocol.
+// Never use them to populate or validate a managed DSGA catalog. The starting
+// selection returned by defaults(nil) is not a lower bound on VM requests.
+const (
+	vmCPUUnitMilli = 250
+	vmMaxCPUMilli  = 2000
+	vmSlotMiB      = 1024
+	vmMaxMemoryMiB = 3072
+)
+
 func (b createBounds) valid() bool {
-	if b.MinCPU < 250 || b.MaxCPU > 2000 || b.MinCPU > b.MaxCPU || b.MinMem < 1024 || b.MaxMem > 3072 || b.MinMem > b.MaxMem || b.MinCPU%250 != 0 || b.MaxCPU%250 != 0 || b.MinMem%1024 != 0 || b.MaxMem%1024 != 0 {
+	if b.MinCPU < vmCPUUnitMilli || b.MaxCPU > vmMaxCPUMilli || b.MinCPU > b.MaxCPU ||
+		b.MinMem < vmSlotMiB || b.MaxMem > vmMaxMemoryMiB || b.MinMem > b.MaxMem ||
+		b.MinCPU%vmCPUUnitMilli != 0 || b.MaxCPU%vmCPUUnitMilli != 0 ||
+		b.MinMem%vmSlotMiB != 0 || b.MaxMem%vmSlotMiB != 0 {
 		return false
 	}
 	if b.MinCPU%1000 == 0 && b.MaxCPU%1000 == 0 {
 		return true
 	}
-	return b.MaxCPU <= 750 && b.MinMem == b.MinCPU/250*1024 && b.MaxMem == b.MaxCPU/250*1024
+	// Only fractional pairs below one core use the coupled VM memory rule.
+	return b.MaxCPU < 1000 && b.MinMem == b.MinCPU/vmCPUUnitMilli*vmSlotMiB && b.MaxMem == b.MaxCPU/vmCPUUnitMilli*vmSlotMiB
+}
+
+// A rectangular min/max summary cannot represent paired CPU and RAM. Use the
+// admission predicate itself for the small, finite legacy protocol domain.
+func vmSizeOptions() []createBounds {
+	var options []createBounds
+	for low := vmCPUUnitMilli; low <= vmMaxCPUMilli; low += vmCPUUnitMilli {
+		for high := low; high <= vmMaxCPUMilli; high += vmCPUUnitMilli {
+			for start := vmSlotMiB; start <= vmMaxMemoryMiB; start += vmSlotMiB {
+				for end := start; end <= vmMaxMemoryMiB; end += vmSlotMiB {
+					b := createBounds{low, high, start, end}
+					if b.valid() {
+						options = append(options, b)
+					}
+				}
+			}
+		}
+	}
+	return options
 }
 func cpuQuantityText(milli int) string {
 	if milli%1000 == 0 {

@@ -290,7 +290,12 @@ change an existing order to make historical evidence pass.
    Realtime uses a trusted Backend credential with access to its application
    scope. Keep it server-side. Authorize the user's order through Data API
    before subscribing. Never expose this credential as an end-user token.
-4. Enable the trigger before the original upload. Encode the actual order
+4. Confirm the site uses [private object delivery](FUNCTION-OBJECT-EVENTS.md).
+   Require the listing to return `private_object_events=true` and
+   `object_events_enabled=true`. Enable the trigger with the original active
+   `private_deployment_id` and explicit at-least-once acknowledgement.
+   Verify the receipt carries that deployment before the only upload.
+   Encode the actual order
    as UTF-8 `JSON.stringify({ id, payload_sha256 })` in that field order and
    without a newline. The key consists of the directory prefix followed by
    `<id>/<payload_sha256>.json`. Preserve the event ID and enabled trigger
@@ -333,9 +338,14 @@ with the single row visible to the original user's JWT. The initial SSE
 snapshot must also match the order, checksum, event and logical invocation.
 
 `object_dispatch_effect_and_snapshot_matched` records these observations.
-The deployment identity sampled around the read does not identify the binary
-that ran historically. Retain deployment receipts separately. Reconnect,
-revocation, cross-tenant denials and full C3 acceptance remain independent.
+Both trigger detail reads must confirm object dispatch, private mode and the
+current authorization. Match the trigger and occurrence deployment IDs to the
+active handler. Verify the final attempt against its completed request event,
+including the actual deployment, instance, application status and response
+length. The original request reference can point to an earlier failed attempt.
+Missing evidence leaves delivery unconfirmed. Retain the historical Guest
+supply chain and deployment receipts separately. Reconnect, revocation,
+cross-tenant denials and full C3 acceptance remain independent.
 
 Console Explorer uses POST `.../data-api/request`, a session/CSRF-protected
 Editor action. Its body contains method, table, application_token and optional

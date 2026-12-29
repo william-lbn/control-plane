@@ -78,7 +78,7 @@ func (p computePilot) valid(now time.Time) error {
 		!regexp.MustCompile(`^pilot-[a-f0-9]{32}$`).MatchString(p.Key) || p.Project != "prj_"+stableSuffix(p.Actor, p.projectScope(), p.Key) ||
 		!dsgaPinnedImage.MatchString(p.Image) || !hash.MatchString(p.Public.SHA256) || !hash.MatchString(p.Candidate) || p.Public.SHA256 == p.Candidate ||
 		p.Expires <= now.Unix() || p.Expires > now.Add(24*time.Hour).Unix() || len(p.Nodes) == 0 || len(p.Nodes) > 128 {
-		if p.Version == ordinaryPilotVersion {
+		if p.isOrdinaryPilot() {
 			return errors.New("invalid ordinary qualification contract")
 		}
 		return errors.New("invalid fixed qualification contract")
@@ -102,7 +102,7 @@ func (p computePilot) checkCatalog(public, candidate []byte) error {
 	if pilotSHA(public) != p.Public.SHA256 || pilotSHA(candidate) != p.Candidate {
 		return errors.New("original or private candidate Catalog digest differs")
 	}
-	if p.Version == ordinaryPilotVersion {
+	if p.isOrdinaryPilot() {
 		return p.checkOrdinaryCatalog(public, candidate)
 	}
 	var original, next dsgaRuntimeCatalog
@@ -370,7 +370,9 @@ func (p computePilot) previousAcceptance(ctx context.Context, tx pgx.Tx, request
 // The reservation stores the base action. Only the operation stores the
 // versioned DSGA action. Read the three records in the same database snapshot
 // so a different request, credential reference or operation cannot count.
-func (p computePilot) readAcceptance(ctx context.Context, db *pgxpool.Pool, operation, requestHash string) ([]byte, error) {
+func (p computePilot) readAcceptance(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, operation, requestHash string) ([]byte, error) {
 	var raw []byte
 	err := db.QueryRow(ctx, `SELECT o.payload
  FROM dsga_creation_reservations r
@@ -395,6 +397,9 @@ func (p computePilot) projectScope() string {
 // RunComputePilot submits one authenticated request in memory. It never starts an HTTP
 // listener, worker, migration runner, bootstrap administrator or background services.
 func RunComputePilot(ctx context.Context) error {
+	if _, marked := os.LookupEnv("NEON_ORDINARY_EXPORT_SHA256"); marked {
+		return errors.New("export Jobs cannot enter creation")
+	}
 	const root = "/run/neon-compute-pilot/"
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()

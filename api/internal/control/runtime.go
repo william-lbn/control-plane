@@ -152,6 +152,11 @@ func (s *server) runLeaderControllers(ctx context.Context, role processRole, sta
 		return err
 	}
 	defer lease.close()
+	if s.functions != nil && s.storage != nil {
+		if err = s.activateObjectMode(ctx); err != nil {
+			return err
+		}
+	}
 	controllerCtx, cancelControllers := context.WithCancel(ctx)
 	defer cancelControllers()
 	var group sync.WaitGroup
@@ -187,15 +192,15 @@ func (s *server) runLeaderControllers(ctx context.Context, role processRole, sta
 	}
 	if s.functions != nil && functionPublicOrigin() != "" {
 		start(s.runFunctionIdleController)
-		if s.functionSchedulesEnabled() {
-			start(s.runFunctionScheduleController)
-		}
-		if s.functionObjectEventsEnabled() {
-			start(s.runStorageFunctionEvents)
-		}
-		if s.functionSchedulesEnabled() || s.functionObjectEventsEnabled() {
-			start(s.runFunctionTriggerDispatcher)
-		}
+	}
+	if s.functionSchedulesEnabled() {
+		start(s.runFunctionScheduleController)
+	}
+	if s.functionObjectEventsEnabled() {
+		start(s.runStorageFunctionEvents)
+	}
+	if s.functionSchedulesEnabled() || s.functionObjectEventsEnabled() {
+		start(s.runFunctionTriggerDispatcher)
 	}
 	if os.Getenv("NEON_V2_SCALE_ZERO_ENABLED") == "true" || dsgaAutoSuspensionEnabled() {
 		start(s.runIdleController)

@@ -99,6 +99,10 @@ func (s *server) retryFunctionObjectEvent(w http.ResponseWriter, r *http.Request
 		fail(w, r, 503, "function_object_events_disabled", "Operator must enable event dispatch")
 		return
 	}
+	if _, err = lockObjectMode(r.Context(), tx, false); err != nil {
+		fail(w, r, 409, "object_mode_transition", "Object delivery mode unavailable")
+		return
+	}
 	var root, state string
 	err = tx.QueryRow(r.Context(), `SELECT COALESCE(parent_invocation_id,id),state FROM function_trigger_invocations WHERE id=$1 AND project_id=$2 AND branch_id=$3 AND trigger_id=$4 AND object_event_id IS NOT NULL`, target, project, branch, trigger).Scan(&root, &state)
 	if err != nil {
@@ -125,7 +129,7 @@ func (s *server) retryFunctionObjectEvent(w http.ResponseWriter, r *http.Request
 		fail(w, r, 409, "redrive_budget_or_state", "An active/successful redrive or the three-redrive limit prevents another delivery")
 		return
 	}
-	identity, e := readFunctionHTTPIdentity(r.Context(), tx, branch, run.Snapshot.Slug)
+	identity, e := readTriggerIdentity(r.Context(), tx, branch, run.Snapshot.Slug, run.Snapshot.Type, run.Snapshot.PrivateDeployment, run.Snapshot.PrivatePolicy)
 	if e != nil || identity.ID != run.Function || (identity.State != "active" && !(identity.State == "suspended" && identity.Idle && identity.IdleSuspended)) {
 		fail(w, r, 409, "function_not_exposed", "Original Function must be active or eligible for automatic wake")
 		return

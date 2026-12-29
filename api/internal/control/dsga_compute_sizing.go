@@ -1,5 +1,7 @@
 package control
 
+import vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
+
 // The current DSGA creation protocol expresses both Guest CPU bounds as
 // multiples of this many millicores. It is neither a product minimum nor a
 // Runner reservation. Legacy VM profiles have their own CPU/memory pair rules.
@@ -58,8 +60,18 @@ func (row dsgaProjectPolicy) validateComputeSizing() error {
 	v := row.Creation.VM
 	s := v.supply()
 	b := row.Bounds
-	if v.ProtocolVersion != 5 || !v.cacheAllocationZeroPools() || v.fixedMemoryProfile() || s == nil || s.ProtocolVersion != 1 ||
-		s.QualifiedBirthVersion != 1 || !row.Creation.RetainedCatalog || b.MinCPU == b.MaxCPU || b.MinMem == b.MaxMem {
+	// The VM6 commitment covers the entire Pod, not a burst allowance.
+	// Its Guest may have a single qualified CPU size and elastic memory.
+	// Keep the historical VM5 validation and projection independent.
+	if v.ProtocolVersion == 6 {
+		if !row.ordinaryCommittedCPU() || row.initialBounds().MinCPU != row.initialBounds().MaxCPU {
+			return errDSGACreationPlan
+		}
+	} else if v.ProtocolVersion != 5 || v.RuntimeContractVersion != 0 || b.MinCPU == b.MaxCPU {
+		return errDSGACreationPlan
+	}
+	if !v.cacheAllocationZeroPools() || v.fixedMemoryProfile() || s == nil || s.ProtocolVersion != 1 ||
+		s.QualifiedBirthVersion != 1 || !row.Creation.RetainedCatalog || b.MinMem == b.MaxMem {
 		return errDSGACreationPlan
 	}
 	// Check both envelope edges and the advertised default with the same
@@ -77,6 +89,38 @@ func (row dsgaProjectPolicy) validateComputeSizing() error {
 	return nil
 }
 
+// New ordinary-page catalogs must already carry the runtime contract and
+// guaranteed CPU on both edges. Never upgrade a historical plan in place.
+func (row dsgaProjectPolicy) ordinaryCommittedCPU() bool {
+	v := row.Creation.VM
+	if v.ProtocolVersion != 6 || v.RuntimeContractVersion != vmv1.RuntimeContractFixedCPU ||
+		v.CompactBoot != nil || v.PrivatePrewarm != nil || v.RunnerEnvelope != nil ||
+		v.RunnerPodResources == nil || row.ComputeSizing == nil || !row.DefaultFlavor ||
+		row.Creation.FlavorID != "standard" || !row.Creation.RetainedCatalog || v.GenericGuest == nil ||
+		v.GenericGuest.usesRuntime4() || v.supply() == nil || v.supply().CacheAllocation != nil ||
+		v.supply().HugePoolCeiling != nil || v.ResourceLimits == nil || !v.cacheAllocationZeroPools() ||
+		v.ResourceLimits.SystemMemoryMaxBytes == 0 ||
+		v.ResourceLimits.OutsideUpperBytes <= v.ResourceLimits.SystemMemoryMaxBytes {
+		return false
+	}
+	// The issuer also accounts for kernel and transition memory. The
+	// outside allowance cannot be exhausted by the system cgroup alone.
+	// This check is necessary but cannot replace the live MemTotal floor.
+	floor, top := row.ComputeSizing.RunnerFloor, v.RunnerPodResources
+	return floor.validateForBounds(row.Bounds.MinCPU, row.Bounds.MinMem) == nil &&
+		top.validateForBounds(row.Bounds.MaxCPU, row.Bounds.MaxMem) == nil &&
+		floor.CPURequestMilli == floor.CPULimitMilli && top.CPURequestMilli == top.CPULimitMilli &&
+		top.CPULimitMilli <= vmv1.RuntimeMaximumMillicores
+}
+
+// CPU ownership is separate from the PG memory policy. VM6 can enforce a
+// selected entitlement, but memory pressure alone does not authorize writing
+// a new CPU target. Until that authority is delivered, publish just one CPU
+// value per creation, even when the memory bounds differ.
+func (row dsgaProjectPolicy) singleCPUAtBirth() bool {
+	return row.ComputeSizing != nil && (row.Creation.VM.CompactBoot != nil || row.Creation.VM.ProtocolVersion == 6)
+}
+
 // Reserve against both selected maxima, not the initial load. Preserve the
 // full measured memory overhead and extra CPU request from the trusted
 // ceiling. Never round a proportional burst down or exceed the release.
@@ -92,16 +136,34 @@ func (row dsgaProjectPolicy) projectRunner(b createBounds) (dsgaRunnerPodResourc
 		floor.CPULimitMilli > pod.CPULimitMilli || floor.MemoryRequestBytes > pod.MemoryRequestBytes {
 		return empty, errDSGACreationPlan
 	}
-	// validateForBounds caps the ratio at four and both CPU inputs fit
-	// signed 32 bits, so the rounded numerator fits uint64.
-	burst := (uint64(pod.CPULimitMilli)*uint64(b.MaxCPU) + uint64(top.MaxCPU-1)) / uint64(top.MaxCPU)
 	request := max(floor.CPURequestMilli, pod.CPURequestMilli-int64(top.MaxCPU-b.MaxCPU))
+	limit := request
+	if row.Creation.VM.ProtocolVersion == 5 {
+		// Only the historical burst contract uses a proportional limit.
+		// Both inputs fit signed 32 bits and the ratio is at most four.
+		burst := (uint64(pod.CPULimitMilli)*uint64(b.MaxCPU) + uint64(top.MaxCPU-1)) / uint64(top.MaxCPU)
+		limit = max(request, floor.CPULimitMilli, int64(burst))
+	} else if row.Creation.VM.ProtocolVersion != 6 {
+		return empty, errDSGACreationPlan
+	}
 	memory := max(floor.MemoryRequestBytes, pod.MemoryRequestBytes-(int64(top.MaxMem-b.MaxMem)<<20))
 	result := dsgaRunnerPodResources{
 		CPURequestMilli:    request,
-		CPULimitMilli:      max(request, floor.CPULimitMilli, int64(burst)),
+		CPULimitMilli:      limit,
 		MemoryRequestBytes: memory,
 		MemoryLimitBytes:   memory,
+	}
+	if row.Creation.VM.ProtocolVersion == 6 {
+		if !row.ordinaryCommittedCPU() || result.CPULimitMilli != request {
+			return empty, errDSGACreationPlan
+		}
+		// Validate the exact frozen reservation with the same production
+		// validator used again at VM rendering. Never change the catalog.
+		vm := row.Creation.VM
+		vm.RunnerPodResources = &result
+		if vm.validatePodResourcesForBounds(b.MaxCPU, b.MaxMem) != nil {
+			return empty, errDSGACreationPlan
+		}
 	}
 	if result.validateForBounds(b.MaxCPU, b.MaxMem) != nil {
 		return empty, errDSGACreationPlan
@@ -113,7 +175,7 @@ func (row dsgaProjectPolicy) projectRunner(b createBounds) (dsgaRunnerPodResourc
 // Never narrow the shared catalog in place or silently clamp a tenant input.
 func (row dsgaProjectPolicy) creationForBounds(b createBounds) (dsgaCreationPolicy, error) {
 	c := row.Creation
-	if !row.containsCompute(b) {
+	if !row.containsCompute(b) || (row.singleCPUAtBirth() && b.MinCPU != b.MaxCPU) {
 		return dsgaCreationPolicy{}, errDSGAProjectBounds
 	}
 	if row.ComputeSizing == nil {
@@ -123,9 +185,6 @@ func (row dsgaProjectPolicy) creationForBounds(b createBounds) (dsgaCreationPoli
 		return dsgaCreationPolicy{}, errDSGAProjectBounds
 	}
 	if row.selectableCompact() {
-		if b.MinCPU != b.MaxCPU {
-			return dsgaCreationPolicy{}, errDSGAProjectBounds
-		}
 		if err := row.validateCompactSizing(); err != nil {
 			return dsgaCreationPolicy{}, err
 		}

@@ -1,7 +1,7 @@
 package control
 
 import (
-	"k8s.io/apimachinery/pkg/util/validation"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -11,6 +11,8 @@ import (
 	"github.com/neondatabase/autoscaling/pkg/dsga/policy"
 	"github.com/neondatabase/autoscaling/pkg/dsga/qualificationissuer"
 	"github.com/neondatabase/autoscaling/pkg/dsga/resourceguard"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // v2发行冻结供应所需的可信部署输入。这里没有资格事实、JWT或客户可指定的命令。
@@ -42,10 +44,22 @@ type dsgaSupplyLease struct {
 	Name      string `json:"name"`
 }
 
+// The trusted workload identity is selected by the release, not by a tenant
+// or by the untrusted portion of a saved plan. A present but empty binding
+// must never select the compatibility rules of an earlier deployment.
+func validSupplyAdapter(actual, selected string, bound bool) bool {
+	if !bound {
+		// Existing profiles predate the site-bound workload identity.
+		return actual == "" || actual == "neon-control-adapter"
+	}
+	return actual == selected && selected != "default" && len(validation.IsDNS1035Label(selected)) == 0
+}
+
 func (p *dsgaSupplyProfile) validate() error {
+	account, bound := os.LookupEnv("NEON_DSGA_ADAPTER_SERVICE_ACCOUNT")
 	if p == nil || p.QualifiedBirthVersion > 1 || (p.ProtocolVersion != 1 && p.ProtocolVersion != 2) || !dsgaPlanNamespace.MatchString(p.AgentNamespace) || !dsgaPlanNamespace.MatchString(p.AgentServiceAccount) || !dsgaPlanNamespace.MatchString(p.AgentDaemonSet) || p.AgentDumpPort == 0 || !strings.HasPrefix(p.PlatformNamespace, "neon-control-") || len(p.PlatformNamespace) > 63 || !dsgaPlanNamespace.MatchString(p.PlatformNamespace) ||
 		!dsgaPinnedImage.MatchString(p.QualifierImage) || !dsgaPlanNamespace.MatchString(p.QualifierServiceAccount) || len(p.QualifierServiceAccount) > 63 ||
-		(p.AdapterServiceAccount != "" && p.AdapterServiceAccount != "neon-control-adapter") ||
+		!validSupplyAdapter(p.AdapterServiceAccount, account, bound) ||
 		dsgapi.ValidateID(p.NodeReadClusterRole, "node read role") != nil || !filepath.IsAbs(p.ResourceReadHostDirectory) || filepath.Clean(p.ResourceReadHostDirectory) != p.ResourceReadHostDirectory ||
 		p.ResourceReadHostDirectory == "/" || len(validation.IsDNS1123Subdomain(p.ResourceReadSocketName)) != 0 || len(p.HostLeases) < 1 || len(p.HostLeases) > 128 || len(p.Targets) < 1 || len(p.Targets) > 32 {
 		return errDSGACreationPlan

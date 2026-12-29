@@ -39,7 +39,7 @@ func (s *server) validateStorageEvent(raw []byte, mac string, p objectStoragePay
 	}
 	seen := map[string]bool{}
 	for _, t := range event.Targets {
-		if !functionTriggerID.MatchString(t.Trigger) || !storageEventFunctionPattern.MatchString(t.Function) || t.Actor == "" || len(t.Actor) > 128 || t.Generation < 1 || !triggers.ValidName(t.Name) || !triggers.ValidPath(t.Path) || !functions.ValidSlug(t.Slug) || seen[t.Trigger] {
+		if !matchesObjectMode(t.PrivateDeployment != "", t.PrivateDeployment, t.PrivatePolicy) || !functionTriggerID.MatchString(t.Trigger) || !storageEventFunctionPattern.MatchString(t.Function) || t.Actor == "" || len(t.Actor) > 128 || t.Generation < 1 || !triggers.ValidName(t.Name) || !triggers.ValidPath(t.Path) || !functions.ValidSlug(t.Slug) || seen[t.Trigger] {
 			return event, errors.New("invalid event target")
 		}
 		seen[t.Trigger] = true
@@ -115,6 +115,9 @@ func (s *server) exportStorageFunctionEvents(ctx context.Context, b storageEvent
 	return s.exportStorageFunctionEventsConn(ctx, conn, b)
 }
 func (s *server) exportStorageFunctionEventsConn(ctx context.Context, conn *pgx.Conn, b storageEventBranch) error {
+	if !s.functionObjectEventsEnabled() {
+		return errors.New("object delivery paused")
+	}
 	p := b.Payload
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -163,6 +166,10 @@ func (s *server) exportStorageFunctionEventsConn(ctx context.Context, conn *pgx.
 		return err
 	}
 	defer metadata.Rollback(ctx)
+	private, err := lockObjectMode(ctx, metadata, false)
+	if err != nil {
+		return err
+	}
 	for _, v := range items {
 		event, e := s.validateStorageEvent(v.raw, v.mac, p, b.Timeline, v.id)
 		if e != nil {
@@ -173,7 +180,7 @@ func (s *server) exportStorageFunctionEventsConn(ctx context.Context, conn *pgx.
 		}
 		for _, target := range event.Targets {
 			id := storageEventInvocationID(event.Project, event.Branch, event.ID, target.Trigger)
-			snapshot := functionTriggerSnapshot{ID: target.Trigger, Name: target.Name, Slug: target.Slug, Path: target.Path, Type: "storage_object_created", LogicalID: id, Object: &event.Data}
+			snapshot := functionTriggerSnapshot{PrivatePolicy: target.PrivatePolicy, PrivateDeployment: target.PrivateDeployment, ID: target.Trigger, Name: target.Name, Slug: target.Slug, Path: target.Path, Type: "storage_object_created", LogicalID: id, Object: &event.Data}
 			body, e := json.Marshal(snapshot)
 			if e != nil {
 				return e
@@ -187,6 +194,18 @@ func (s *server) exportStorageFunctionEventsConn(ctx context.Context, conn *pgx.
 				err = metadata.QueryRow(ctx, `SELECT project_id=$2 AND branch_id=$3 AND trigger_id=$4 AND function_id=$5 AND actor_id=$6 AND trigger_generation=$7 AND object_event_id=$8 AND snapshot=$9::jsonb AND parent_invocation_id IS NULL FROM function_trigger_invocations WHERE id=$1`, id, event.Project, event.Branch, target.Trigger, target.Function, target.Actor, target.Generation, event.ID, body).Scan(&same)
 				if err != nil || !same {
 					return errors.New("existing event occurrence identity mismatch")
+				}
+				continue
+			}
+			// A valid event from another mode (for example, a restored
+			// outbox) must keep its original receipt without ever entering
+			// this mode's live queue. A manual retry still requires the
+			// original mode, deployment, policy revision and both actors.
+			if !matchesObjectMode(private, target.PrivateDeployment, target.PrivatePolicy) {
+				_, err = metadata.Exec(ctx, `INSERT INTO function_trigger_invocations(id,trigger_id,project_id,branch_id,function_id,actor_id,trigger_generation,scheduled_at,snapshot,state,object_event_id,finished_at,error_code)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'failed',$10,clock_timestamp(),'object_delivery_mode_changed')`, id, target.Trigger, event.Project, event.Branch, target.Function, target.Actor, target.Generation, event.Created, body, event.ID)
+				if err != nil {
+					return err
 				}
 				continue
 			}

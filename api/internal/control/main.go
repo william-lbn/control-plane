@@ -289,7 +289,18 @@ func runProcess(ctx context.Context, role processRole) error {
 	}
 	httpServer := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 195 * time.Second, IdleTimeout: 60 * time.Second}
-	errCh := make(chan error, 4)
+	errCh := make(chan error, 5)
+	var sqlWakeHTTP *http.Server
+	wakeEnabled, err := sqlWakeConfigured()
+	if err != nil {
+		return err
+	}
+	if wakeEnabled {
+		sqlWakeHTTP, err = s.newSQLWakeBrokerServer()
+		if err != nil {
+			return err
+		}
+	}
 	var functionEdgeBroker *http.Server
 	if role != roleWorker && s.functions != nil && functionEdgeEnabled() {
 		functionEdgeBroker, err = s.newFunctionEdgeBrokerServer()
@@ -314,6 +325,9 @@ func runProcess(ctx context.Context, role processRole) error {
 	if functionEdgeBroker != nil {
 		go func() { errCh <- functionEdgeBroker.ListenAndServeTLS("", "") }()
 	}
+	if sqlWakeHTTP != nil {
+		go func() { errCh <- sqlWakeHTTP.ListenAndServeTLS("", "") }()
+	}
 	if role == roleWorker && s.functions != nil {
 		go func() { errCh <- s.serveFunctionArtifacts(processCtx, leadership) }()
 		go s.runFunctionResourceMeter(processCtx)
@@ -336,6 +350,11 @@ func runProcess(ctx context.Context, role processRole) error {
 	cancelProcess()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if sqlWakeHTTP != nil {
+		if err := sqlWakeHTTP.Shutdown(shutdownCtx); err != nil {
+			sqlWakeHTTP.Close()
+		}
+	}
 	if storageHTTP != nil {
 		if err := storageHTTP.Shutdown(shutdownCtx); err != nil {
 			storageHTTP.Close()

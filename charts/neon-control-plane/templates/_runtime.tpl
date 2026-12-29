@@ -2,6 +2,9 @@
 {{- if and (ne .Values.clusterDomain "cluster.local") (or .Values.managedAuth.enabled .Values.dataAPI.enabled) }}
 - {name: NEON_CLUSTER_DOMAIN, value: {{ .Values.clusterDomain | quote }}}
 {{- end }}
+{{- if .Values.sqlWake.enabled }}
+- {name: NEON_DSGA_ADAPTER_SERVICE_ACCOUNT, value: {{ .Values.sqlWake.adapterServiceAccount | quote }}}
+{{- end }}
 {{- with .Values.objectStorage.internalTLS }}
 {{- $gateway := default (printf "%s-s3" (include "neonControl.name" $)) $.Values.objectStorage.s3.gatewayService }}
 {{- if or (not (hasPrefix (printf "minio.%s.svc." $.Release.Namespace) .minioDNS)) (not (or (eq .s3DNS $gateway) (hasPrefix (printf "%s.%s.svc." $gateway $.Release.Namespace) .s3DNS))) (eq .caSecret .s3ServerSecret) }}
@@ -35,8 +38,12 @@
 {{- if and .Values.functions.schedules.enabled (not .Values.functions.enabled) }}
 {{- fail "Functions schedules require functions.enabled" }}
 {{- end }}
-{{- if and .Values.functions.objectEvents.enabled (or (not .Values.functions.enabled) (not .Values.functions.publicHTTP.enabled) (not .Values.objectStorage.enabled)) }}
-{{- fail "Functions object events require Functions, public HTTP, and Object Storage" }}
+{{- $privateObjects := default false .Values.functions.objectEvents.privateOnly }}
+{{- if and $privateObjects (or (not .Values.functions.enabled) (not .Values.objectStorage.enabled) (not .Values.worker.enabled) .Values.functions.publicHTTP.enabled .Values.functions.publicHTTP.origin .Values.functions.schedules.enabled .Values.functions.edge.enabled) }}
+{{- fail "Private object triggers require Functions, Object Storage and a separate Worker without public HTTP, public origin, edge or schedules" }}
+{{- end }}
+{{- if and .Values.functions.objectEvents.enabled (or (not .Values.functions.enabled) (not (or $privateObjects .Values.functions.publicHTTP.enabled)) (not .Values.objectStorage.enabled)) }}
+{{- fail "Functions object events require Functions, Object Storage and an explicit public or private delivery mode" }}
 {{- end }}
 {{- if and .Values.objectStorage.s3.enabled (not .Values.objectStorage.enabled) }}
 {{- fail "S3 requires objectStorage.enabled" }}
@@ -47,6 +54,9 @@
 {{- end }}
 - {name: NEON_FUNCTION_SCHEDULES_ENABLED, value: {{ .Values.functions.schedules.enabled | quote }}}
 - {name: NEON_FUNCTION_OBJECT_EVENTS_ENABLED, value: {{ .Values.functions.objectEvents.enabled | quote }}}
+{{- if $privateObjects }}
+- {name: NEON_FUNCTION_OBJECT_EVENTS_PRIVATE_ONLY, value: 'true'}
+{{- end }}
 - {name: NEON_FUNCTION_OUTPUT_ENABLED, value: {{ .Values.functions.outputLogs.enabled | quote }}}
 - {name: NEON_FUNCTION_BRANCH_COPY_ENABLED, value: {{ .Values.functions.branchCopies.enabled | quote }}}
 - {name: NEON_FUNCTION_MANAGER_RENEWAL_ENABLED, value: {{ .Values.functions.managerCertificateRenewal.enabled | quote }}}

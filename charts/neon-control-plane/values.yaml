@@ -71,6 +71,8 @@ functions:
       limits: {cpu: 500m, memory: 256Mi}
   objectEvents:
     enabled: false
+    # Keep the capture mode unchanged while dispatch is paused.
+    privateOnly: false
   outputLogs:
     enabled: false
   branchCopies:
@@ -167,6 +169,21 @@ dsga:
   autoSuspensionEnabled: false
   runtimeCatalogSecret: ''
 
+# 仅在 API 与 Worker 分离、DSGA 创建和自动暂停均启用后配置。
+# 与 neon-adapter 独立发布，两个服务必须使用不同名称。
+sqlWake:
+  enabled: false
+  # adapterServiceAccount   发行目录和 Adapter Chart 共同指定的工作负载身份，API 与 Worker 均需核对
+  # serviceName             API 内部 ClusterIP 服务的短名称
+  # brokerPort              与 neon-adapter.sqlWake.brokerPort 一致
+  # connectTimeoutSeconds   与 Adapter、Proxy 的连接时限一致，5 到 150 秒
+  # adapterName             neon-adapter.sqlWake.brokerClientTLSSecret 客户端叶证书的唯一 DNS SAN
+  # brokerTLSSecret         服务端 tls.crt、tls.key 和验证 Adapter 客户端的专用 ca.crt
+  # ticketKeySecret         单独 Secret 的 ticketKey，文件为 32 字节随机密钥的标准 base64 文本
+# Adapter 的 brokerName 使用本服务的完整 DNS，必须与服务端证书匹配。
+# 两个 Secret 由运维独立提供，不能与原凭据、幂等密钥或其他组件共用。
+# 换钥请引用新版本 Secret，以便 API Pod 重启并重新读取。
+
 worker:
   nodeSelector: {}
   # Original Compute readiness budget for cold image pulls, initialization and Guest boot.
@@ -193,6 +210,9 @@ api:
   cookieSecure: true
   proxyHost: proxy.neon.svc.cluster.local
   proxyPort: 4432
+  # Authenticated Console display only. The standard installer uses the site's name.
+  # A standalone chart leaves this empty unless an operator supplies a public name.
+  publicSiteName: ''
   publicProxyHost: ''
   publicProxyPort: 5432
   pgTLSMode: verify-full

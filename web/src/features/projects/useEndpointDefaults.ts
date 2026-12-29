@@ -3,8 +3,8 @@ import { api } from '../../api';
 import type { Capabilities, PostgresRuntime } from '../../api';
 import {
   getProjectComputeDefaults,
+  projectDefaultOptions,
   resolveProjectDefault,
-  selectableDefaults,
 } from '../../api/projectDefaults';
 import type { ProjectComputeDefaults } from '../../api/projectDefaults';
 import { matchesEndpointProject, usesProjectDefaults } from './endpointDefaults';
@@ -60,7 +60,7 @@ export function useEndpointDefaults(project: EndpointProject | undefined, projec
           )
         )
           throw new Error('项目、版本或地域已变化，请重新打开创建窗口。');
-        const choices = selectableDefaults(value, capabilities.compute_flavors ?? []);
+        const choices = projectDefaultOptions(value, capabilities);
         if (!choices.length) throw new Error('当前没有与项目目录版本一致的可用规格，请重新读取。');
         const runtime = resolveProjectDefault(value, choices);
         if (!runtime && !value.stale) throw new Error('默认值与规格目录不匹配，请重新读取。');

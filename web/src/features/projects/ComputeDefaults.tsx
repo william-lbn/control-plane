@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, route } from '../../api';
-import type { Capabilities, Project, PostgresRuntime, IdlePolicy } from '../../api';
+import type { Capabilities, Project, PostgresRuntime, IdlePolicy, User } from '../../api';
 import {
   getProjectComputeDefaults,
+  projectDefaultOptions,
   resolveProjectDefault,
-  sameSelection,
   saveProjectComputeDefaults,
   saveProjectIdle,
-  selectableDefaults,
 } from '../../api/projectDefaults';
-import type { ProjectComputeDefaults, DefaultSelection } from '../../api/projectDefaults';
+import type { DefaultSelection } from '../../api/projectDefaults';
+import { canSaveDefault, openDefaults, selectDefaultPreset } from './projectDefaultDrafts';
+import type { DefaultSession } from './projectDefaultDrafts';
 import { PageHeading, Empty } from '../../shared/ui';
 import { IdleFields, IdleImpact } from '../compute/IdleFields';
 import {
@@ -28,20 +29,44 @@ import {
   computeInputHints,
   defaultBirthBounds,
   matchingComputeChoices,
-  publishedComputeChoices,
   sizingSummary,
   validBirthSizing,
 } from '../compute/sizing';
 
-type Snapshot = { current: ProjectComputeDefaults; options: PostgresRuntime[] };
+// Empty is the select placeholder. Keep the UI key out of the PATCH body.
+const optionKey = (item: PostgresRuntime) => item.flavor_id || ':unnamed';
+
+async function sessionActor(signal: AbortSignal) {
+  const { user } = await api<{ user: User }>('/api/v1/session', { signal, cache: 'no-store' });
+  signal.throwIfAborted();
+  if (!user?.id) throw new Error('未能核实当前账号。');
+  return user.id;
+}
 
 export function ComputeDefaults({ project }: { project: Project }) {
-  const { id, source, state, postgres_version, region_id, effective_permission } = project;
-  const allowed =
-    source === 'managed' && state === 'ready' && project.branch_compute_mode === 'separate';
+  const { id, org_id, source, state, postgres_version, region_id, effective_permission } = project;
+  if (
+    source !== 'managed' ||
+    state !== 'ready' ||
+    project.branch_compute_mode !== 'separate' ||
+    effective_permission === 'none'
+  )
+    return (
+      <Empty
+        title="项目计算设置不可用"
+        message="此功能适用于已就绪、可独立创建计算实例的托管项目。"
+      />
+    );
+  // A permission change must unmount the editor even for the same project.
+  const scope = JSON.stringify([org_id, id, postgres_version, region_id, effective_permission]);
+  return <DefaultEditor key={scope} project={project} />;
+}
+
+function DefaultEditor({ project }: { project: Project }) {
+  const { id, postgres_version, region_id, effective_permission } = project;
   const canEdit = effective_permission === 'admin';
-  const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [draft, setDraft] = useState<DefaultSelection>();
+  const [snapshot, setSnapshot] = useState<DefaultSession>();
+  const draft = snapshot?.draft;
   const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -51,10 +76,9 @@ export function ComputeDefaults({ project }: { project: Project }) {
   const [idleDraft, setIdleDraft] = useState<IdlePolicy>();
   const [confirmIdleReset, setConfirmIdleReset] = useState(false);
   const [idleNotice, setIdleNotice] = useState('');
-  const keepDrafts = useRef(false);
-  const inFlight = useRef(false);
+  const keepDrafts = useRef<DefaultSession | undefined>(undefined);
+  const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (!allowed) return;
     const controller = new AbortController();
     const { signal } = controller;
     setLoading(true);
@@ -66,25 +90,21 @@ export function ComputeDefaults({ project }: { project: Project }) {
     Promise.all([
       getProjectComputeDefaults(id, signal),
       api<Capabilities>('/api/v1/capabilities', { signal, cache: 'no-store' }),
+      sessionActor(signal),
     ])
-      .then(([current, caps]) => {
+      .then(([current, caps, actor]) => {
         if (signal.aborted) return;
         if (current.postgres_version !== postgres_version || current.region_id !== region_id)
           throw new Error('scope');
-        const options = selectableDefaults(current, publishedComputeChoices(caps, current));
-        const match = resolveProjectDefault(current, options);
-        setSnapshot({ current, options });
-        const selection = match
-          ? { flavor_id: current.flavor_id, autoscaling: current.autoscaling }
-          : undefined;
-        if (keepDrafts.current) {
-          setDraft((previous) => previous ?? selection);
+        const options = projectDefaultOptions(current, caps);
+        const previous = keepDrafts.current;
+        setSnapshot(openDefaults(actor, current, options, previous));
+        if (previous?.actor === actor) {
           setNotice('已重新读取。请对照已保存的设置核对草稿。');
         } else {
-          setDraft(selection);
           setIdleDraft(undefined);
         }
-        keepDrafts.current = false;
+        keepDrafts.current = undefined;
       })
       .catch(() => {
         if (!signal.aborted)
@@ -93,16 +113,12 @@ export function ComputeDefaults({ project }: { project: Project }) {
       .finally(() => {
         if (!signal.aborted) setLoading(false);
       });
-    return () => controller.abort();
-  }, [allowed, id, postgres_version, region_id, reload]);
+    return () => {
+      controller.abort();
+      inFlight.current?.abort();
+    };
+  }, [id, postgres_version, region_id, reload]);
 
-  if (!allowed)
-    return (
-      <Empty
-        title="项目计算设置不可用"
-        message="此功能适用于已就绪、可独立创建计算实例的托管项目。"
-      />
-    );
   const current = snapshot?.current;
   const options = snapshot?.options ?? [];
   const active = options.find((item) => item.flavor_id === draft?.flavor_id);
@@ -126,39 +142,46 @@ export function ComputeDefaults({ project }: { project: Project }) {
     !idleIssue(idleValue, idleCap) &&
     (!!current?.lifecycle_inherited || !sameIdle(current?.lifecycle, idleValue));
   const valid = !!draft && !!active && validBirthSizing(draft.autoscaling, active);
-  const canSave =
-    current &&
-    draft &&
-    valid &&
-    (current.stale || current.inherited || !sameSelection(current, draft));
+  const canSave = snapshot && canSaveDefault(snapshot);
   const suggestions =
     active && draft && !valid ? matchingComputeChoices(options, active, draft.autoscaling) : [];
   function select(item: PostgresRuntime, keep = false) {
-    if (blocked || !item.flavor_id) return;
+    if (blocked || !snapshot || confirmReset) return;
     setNotice('');
     setConfirmReset(false);
-    setDraft({
-      flavor_id: item.flavor_id,
-      autoscaling: defaultBirthBounds(item, keep ? draft?.autoscaling : undefined),
-    });
+    setSnapshot(selectDefaultPreset(snapshot, item, keep));
+  }
+  async function verifyActor(actor: string, signal: AbortSignal) {
+    if ((await sessionActor(signal)) === actor) return true;
+    setSnapshot(undefined);
+    setIdleDraft(undefined);
+    keepDrafts.current = undefined;
+    setError('当前账号已更换。请重新读取项目设置。');
+    return false;
   }
   async function save(selection: DefaultSelection | null) {
     if (
       !current ||
+      !snapshot ||
       blocked ||
       inFlight.current ||
-      (selection ? !canSave : !confirmReset || current.inherited)
+      (selection
+        ? !canSave || selection !== draft || confirmReset
+        : !confirmReset || current.inherited)
     )
       return;
-    inFlight.current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    inFlight.current = controller;
     setSaving(true);
     setNotice('');
     setIdleNotice('');
     try {
+      if (!(await verifyActor(snapshot.actor, signal)) || signal.aborted) return;
       const result = await saveProjectComputeDefaults(current, selection);
+      if (signal.aborted) return;
       if (!resolveProjectDefault(result, options)) throw new Error('catalog changed');
-      setSnapshot({ current: result, options });
-      setDraft({ flavor_id: result.flavor_id, autoscaling: result.autoscaling });
+      setSnapshot(openDefaults(snapshot.actor, result, options));
       setConfirmReset(false);
       setNotice(
         selection
@@ -166,6 +189,7 @@ export function ComputeDefaults({ project }: { project: Project }) {
           : '已恢复为随规格目录更新，现有实例保持不变。',
       );
     } catch (e) {
+      if (signal.aborted) return;
       // After an ambiguous write, preserve the draft and require a fresh read before any next mutation.
       setError(
         e instanceof ApiError && e.status === 409
@@ -175,13 +199,14 @@ export function ComputeDefaults({ project }: { project: Project }) {
             : '未能确认保存结果。请先重新读取，确认当前值后再操作。',
       );
     } finally {
-      inFlight.current = false;
-      setSaving(false);
+      inFlight.current = null;
+      if (!signal.aborted) setSaving(false);
     }
   }
   async function saveIdle(selection: IdlePolicy | null) {
     if (
       !current ||
+      !snapshot ||
       idleBlocked ||
       inFlight.current ||
       (selection
@@ -189,17 +214,23 @@ export function ComputeDefaults({ project }: { project: Project }) {
         : !confirmIdleReset || current.lifecycle_inherited)
     )
       return;
-    inFlight.current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    inFlight.current = controller;
     setSaving(true);
     setNotice('');
     setIdleNotice('');
     try {
+      if (!(await verifyActor(snapshot.actor, signal)) || signal.aborted) return;
       const result = await saveProjectIdle(current, selection);
-      setSnapshot({ current: result, options });
+      if (signal.aborted) return;
+      // The idle-only PATCH and GET both verified unchanged sizing and catalog.
+      setSnapshot({ ...snapshot, current: result });
       setIdleDraft(undefined);
       setConfirmIdleReset(false);
       setIdleNotice('已保存并回读空闲策略。现有实例和默认计算资源保持不变。');
     } catch (reason) {
+      if (signal.aborted) return;
       setError(
         reason instanceof ApiError && reason.status === 403
           ? '只有项目管理员可以修改空闲策略。'
@@ -208,13 +239,14 @@ export function ComputeDefaults({ project }: { project: Project }) {
             : '尚未确认空闲策略写入结果。请先重新读取项目设置。',
       );
     } finally {
-      inFlight.current = false;
-      setSaving(false);
+      inFlight.current = null;
+      if (!signal.aborted) setSaving(false);
     }
   }
   function refresh(keep: boolean) {
-    if (keep && current && draft && sameSelection(current, draft)) setDraft(undefined);
-    keepDrafts.current = keep;
+    if (busy || inFlight.current) return;
+    keepDrafts.current = keep && canEdit ? snapshot : undefined;
+    setLoading(true);
     setReload((n) => n + 1);
   }
   return (
@@ -258,10 +290,10 @@ export function ComputeDefaults({ project }: { project: Project }) {
                   <label>
                     默认资源预设
                     <select
-                      value={active?.flavor_id ?? ''}
+                      value={active ? optionKey(active) : ''}
                       disabled={blocked || confirmReset}
                       onChange={(e) => {
-                        const choice = options.find((r) => r.flavor_id === e.currentTarget.value);
+                        const choice = options.find((r) => optionKey(r) === e.currentTarget.value);
                         if (choice) select(choice);
                       }}
                     >
@@ -271,7 +303,7 @@ export function ComputeDefaults({ project }: { project: Project }) {
                         </option>
                       )}
                       {options.map((item) => (
-                        <option key={item.flavor_id} value={item.flavor_id}>
+                        <option key={optionKey(item)} value={optionKey(item)}>
                           {computeChoiceLabel(item)}
                         </option>
                       ))}
@@ -281,21 +313,47 @@ export function ComputeDefaults({ project }: { project: Project }) {
                 {!active && draft && (
                   <p role="alert">原规格已不可用，已保留输入。请选择可用规格。</p>
                 )}
-                {active && draft && (
+                {active && draft && snapshot && (
                   <SizingFields
                     key={JSON.stringify([active.flavor_id, current.revision, reload])}
                     value={draft.autoscaling}
+                    initialEditor={draft.editor}
                     limits={active.bounds}
                     memoryStep={active.memory_slot_mib}
                     birth={birthChoices(active)}
                     defaults={defaultBirthBounds(active)}
                     inputHints={computeInputHints(options, active)}
                     disabled={blocked || confirmReset}
-                    onChange={(autoscaling) => {
-                      setDraft({ ...draft, autoscaling });
+                    onChange={(autoscaling, editor) => {
+                      setSnapshot({ ...snapshot, draft: { ...draft, autoscaling, editor } });
                       setNotice('');
                     }}
                   />
+                )}
+                {draft?.review && snapshot && (
+                  <div className="sizing-review">
+                    <p role="alert">
+                      项目修订号或规格目录已更新。请核对已保存值和当前草稿，再决定是否沿用。
+                    </p>
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={blocked || confirmReset || !valid}
+                      onClick={() =>
+                        setSnapshot({ ...snapshot, draft: { ...draft, review: false } })
+                      }
+                    >
+                      已核对，沿用草稿
+                    </button>
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || confirmReset}
+                      onClick={() => setSnapshot(openDefaults(snapshot.actor, current, options))}
+                    >
+                      放弃资源草稿
+                    </button>
+                  </div>
                 )}
                 {suggestions.map((item) => (
                   <button
