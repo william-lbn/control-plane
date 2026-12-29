@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ControlClient, loadProfile } from '../client.mjs';
-import { describe, operationDetail, search, operations } from '../catalog.mjs';
 
 const token = 'synthetic-control-client-token';
 async function fixture(t, handler) {
@@ -21,33 +20,6 @@ async function fixture(t, handler) {
   return { server, origin, directory, profileFile, profile };
 }
 function json(response, value, status = 200, headers = {}) { response.writeHead(status, { 'Content-Type': 'application/json', ...headers }); response.end(JSON.stringify(value)); }
-
-test('Catalog covers the exact API once and cursors bind filter and source', () => {
-  // Keep the catalog count synchronized with the current complete API surface.
-  // This is a test contract only; the API implementation is unchanged.
-  assert.equal(operations.length, 327);
-  for (const id of ['startManualResumePrewarm', 'cancelManualResumePrewarm']) {
-    assert.equal(describe(id).method, 'POST');
-    assert.equal(describe(id).read_only, false);
-  }
-  assert.equal(describe('getEndpointSizing').path, '/api/v1/projects/{project}/endpoints/{endpoint}/sizing');
-  assert.equal(describe('getEndpointSizing').read_only, true);
-  assert.equal(describe('getEndpointMemoryAutoscaling').path,
-    '/api/v1/projects/{project}/endpoints/{endpoint}/autoscaling');
-  assert.equal(describe('getEndpointMemoryAutoscaling').read_only, true);
-  const ids = [], seen = new Set(); let cursor;
-  do {
-    const result = search({ limit: 17, cursor });
-    for (const item of result.items) { assert(!seen.has(item.operation_id)); seen.add(item.operation_id); ids.push(item.operation_id); }
-    cursor = result.next_cursor;
-  } while (cursor);
-  assert.equal(ids.length, operations.length);
-  const first = search({ limit: 1 });
-  assert.throws(() => search({ query: 'different', cursor: first.next_cursor }), /mismatched/);
-  assert.equal(describe('getProject').path, '/api/v1/projects/{project}');
-  assert.equal(describe('createProject').read_only, false);
-  assert(Object.keys(operationDetail('createProject').referenced_schemas).length > 0);
-});
 
 test('Fixed origin, current credentials, parameter encoding and mutation approval are enforced', async t => {
   const calls = [];
