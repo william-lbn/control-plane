@@ -118,6 +118,9 @@ func (s *server) authorizeRoute(w http.ResponseWriter, r *http.Request, u user) 
 		if strings.Contains(r.URL.Path, "/roles") || strings.Contains(r.URL.Path, "/databases") {
 			required = 2 // Live catalog reads may cold wake a compute.
 		}
+		if strings.HasSuffix(r.URL.Path, "/compute-defaults") && r.Method == http.MethodPatch {
+			required = 3
+		}
 		if strings.HasSuffix(r.URL.Path, "/connection-defaults") {
 			required = 2
 			if r.Method != http.MethodGet {

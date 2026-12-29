@@ -100,15 +100,22 @@ test('UI fractional Reader uses 250m to 500m to 250m and preserves SQL and cold 
       .toBe(true);
   }
   async function bounds(low: number, high: number, minMem: number, maxMem: number) {
-    await page.getByLabel('最小 CPU', { exact: true }).selectOption(String(low));
-    await page.getByLabel('最大 CPU', { exact: true }).selectOption(String(high));
-    await page.getByLabel('最小内存', { exact: true }).selectOption(String(minMem));
-    await page.getByLabel('最大内存', { exact: true }).selectOption(String(maxMem));
+    await page.getByLabel('最小 CPU', { exact: true }).fill(String(low));
+    await page.getByLabel('最大 CPU', { exact: true }).fill(String(high));
+    await page.getByLabel('最小内存', { exact: true }).fill(String(minMem));
+    await page.getByLabel('最大内存', { exact: true }).fill(String(maxMem));
     const wait = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname === `/api/v1/projects/${project}/endpoints/${endpoint}` &&
         r.request().method() === 'PATCH',
     );
+    page.once('dialog', async (dialog) => {
+      if (dialog.type() !== 'confirm' || !dialog.message().startsWith('确认调整当前计算实例？')) {
+        await dialog.dismiss();
+        throw new Error('Unexpected compute confirmation');
+      }
+      await dialog.accept();
+    });
     await page.getByRole('button', { name: '保存伸缩范围', exact: true }).click();
     await operation(await wait);
   }
@@ -159,7 +166,11 @@ test('UI fractional Reader uses 250m to 500m to 250m and preserves SQL and cold 
       await page.goto(`/#/projects/${project}/branches/${branch}`);
       await page.getByRole('button', { name: /^＋ (添加 Compute|创建 Endpoint)$/ }).click();
       await page.getByLabel('Compute 类型', { exact: true }).selectOption('read_only');
-      await page.getByLabel('计算资源预设', { exact: true }).selectOption('fractional');
+      // Keep the historical acceptance inputs explicit, independent of available presets.
+      await page.getByLabel('最小 CPU', { exact: true }).fill('250');
+      await page.getByLabel('最大 CPU', { exact: true }).fill('500');
+      await page.getByLabel('最小内存', { exact: true }).fill('1024');
+      await page.getByLabel('最大内存', { exact: true }).fill('2048');
       const creating = page.waitForResponse(
         (r) =>
           new URL(r.url()).pathname === `/api/v1/projects/${project}/endpoints` &&

@@ -582,11 +582,13 @@ func (s *server) createBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 type endpointCreateRequest struct {
-	BranchID    string        `json:"branch_id"`
-	FlavorID    string        `json:"flavor_id,omitempty"`
-	Password    string        `json:"password"`
-	Type        string        `json:"type,omitempty"`
-	Autoscaling *createBounds `json:"autoscaling"`
+	BranchID                string        `json:"branch_id"`
+	FlavorID                string        `json:"flavor_id,omitempty"`
+	Password                string        `json:"password"`
+	Type                    string        `json:"type,omitempty"`
+	Autoscaling             *createBounds `json:"autoscaling"`
+	ComputeDefaultsRevision *int64        `json:"compute_defaults_revision,omitempty"`
+	CatalogVersion          string        `json:"catalog_version,omitempty"`
 }
 
 func (s *server) createEndpoint(w http.ResponseWriter, r *http.Request) {
@@ -621,7 +623,7 @@ func (s *server) createEndpoint(w http.ResponseWriter, r *http.Request) {
 	if endpointType == "" {
 		endpointType = "read_write"
 	}
-	if body.FlavorID != "" || !bounds.valid() || (endpointType != "read_write" && endpointType != "read_only") ||
+	if body.ComputeDefaultsRevision != nil || body.CatalogVersion != "" || body.FlavorID != "" || !bounds.valid() || (endpointType != "read_write" && endpointType != "read_only") ||
 		(endpointType == "read_write" && (len(body.Password) < 12 || len(body.Password) > 256)) ||
 		(endpointType == "read_only" && body.Password != "") {
 		fail(w, r, 422, "invalid_endpoint", "Check type, password and VM bounds")

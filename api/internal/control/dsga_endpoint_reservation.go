@@ -137,6 +137,10 @@ func lockDSGAEndpointAuthority(ctx context.Context, tx pgx.Tx, org, project, act
 }
 
 func lockDSGAEndpointActor(ctx context.Context, tx pgx.Tx, org, project, actor string) (string, uint32, string, error) {
+	return lockDSGAProjectActor(ctx, tx, org, project, actor, 2)
+}
+
+func lockDSGAProjectActor(ctx context.Context, tx pgx.Tx, org, project, actor string, required int) (string, uint32, string, error) {
 	var orgState, projectOrg, projectState, kind, tenant, region string
 	var version uint32
 	if err := tx.QueryRow(ctx, `SELECT state FROM organizations WHERE id=$1 FOR NO KEY UPDATE`, org).Scan(&orgState); err != nil {
@@ -155,7 +159,7 @@ func lockDSGAEndpointActor(ctx context.Context, tx pgx.Tx, org, project, actor s
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", 0, "", err
 	}
-	if orgState != "active" || projectOrg != org || projectState != "ready" || kind != "managed" || effectivePermission(orgRole, grant) < 2 || !dsgaSupportedPostgresVersion(version) {
+	if orgState != "active" || projectOrg != org || projectState != "ready" || kind != "managed" || effectivePermission(orgRole, grant) < required || !dsgaSupportedPostgresVersion(version) {
 		return "", 0, "", errDSGACreationAuthority
 	}
 	return tenant, version, region, nil
@@ -303,11 +307,8 @@ func (s *server) reserveDSGAEndpoint(ctx context.Context, actor, org, project, s
 	if err := checkDSGAReservationQuota(ctx, tx, org, pl, el, false); err != nil {
 		return empty, err
 	}
-	policy, err := selectDSGAFlavorPolicy(s.kube.namespace, version, region, body.FlavorID)
-	if err != nil || !policy.Creation.RetainedCatalog {
-		return empty, errDSGARuntimeUnavailable
-	}
-	bounds, creation, err := policy.requestedCompute(body.Autoscaling)
+	// Resolve only new intents. Earlier keys retain their exact frozen selection.
+	policy, bounds, creation, err := s.resolveEndpointCompute(ctx, tx, project, version, region, body)
 	if err != nil {
 		return empty, err
 	}

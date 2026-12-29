@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Neon Self-hosted Control API",
-    "version": "0.93.0",
+    "version": "0.94.0",
     "description": "Implemented self-hosted control API. M2 creation is enabled only when capability discovery reports its driver ready; unsupported SaaS Backend services remain disabled."
   },
   "servers": [
@@ -1005,6 +1005,151 @@
           ]
         }
       },
+      "ProjectComputeBounds": {
+        "type": "object",
+        "required": [
+          "min_cpu_milli",
+          "max_cpu_milli",
+          "min_memory_mib",
+          "max_memory_mib"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "min_cpu_milli": {
+            "type": "integer",
+            "minimum": 250,
+            "multipleOf": 250,
+            "maximum": 2147483647
+          },
+          "max_cpu_milli": {
+            "type": "integer",
+            "minimum": 250,
+            "multipleOf": 250,
+            "maximum": 2147483647
+          },
+          "min_memory_mib": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "max_memory_mib": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        },
+        "description": "New DSGA compute sizing. Use the selected regional PostgreSQL flavor. CPU is in 250m steps, memory is in MiB and must fit the release slots and qualified memory pairs. Submit both minima and maxima. Equal lower and upper values select a fixed size."
+      },
+      "ProjectComputeDefaults": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "postgres_version",
+          "region_id",
+          "flavor_id",
+          "autoscaling",
+          "revision",
+          "catalog_version",
+          "inherited",
+          "stale"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "postgres_version": {
+            "type": "integer"
+          },
+          "region_id": {
+            "type": "string"
+          },
+          "flavor_id": {
+            "type": "string",
+            "maxLength": 48,
+            "pattern": "^([a-z0-9]+(-[a-z0-9]+)*)?$",
+            "description": "Exact regional flavor ID. An empty ID is valid only for legacy unnamed releases."
+          },
+          "autoscaling": {
+            "$ref": "#/components/schemas/ProjectComputeBounds"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "catalog_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Token for the current validated catalog in this PostgreSQL major and region. Match GET compute-defaults with the corresponding capability before previewing a selection."
+          },
+          "inherited": {
+            "type": "boolean",
+            "description": "True when future computes follow the release default."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The saved selection is shown unchanged but cannot be inherited. Reconfirm, reset or explicitly override it."
+          }
+        }
+      },
+      "UpdateProjectComputeDefaults": {
+        "type": "object",
+        "required": [
+          "revision",
+          "catalog_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740990
+          },
+          "catalog_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Token for the current validated catalog in this PostgreSQL major and region. Match GET compute-defaults with the corresponding capability before previewing a selection."
+          },
+          "inherited": {
+            "type": "boolean"
+          },
+          "flavor_id": {
+            "type": "string",
+            "maxLength": 48,
+            "pattern": "^([a-z0-9]+(-[a-z0-9]+)*)?$",
+            "description": "Exact regional flavor ID. An empty ID is valid only for legacy unnamed releases."
+          },
+          "autoscaling": {
+            "$ref": "#/components/schemas/ProjectComputeBounds"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "flavor_id",
+              "autoscaling"
+            ],
+            "properties": {
+              "inherited": {
+                "const": false
+              }
+            }
+          },
+          {
+            "required": [
+              "inherited"
+            ],
+            "properties": {
+              "inherited": {
+                "const": true
+              },
+              "flavor_id": false,
+              "autoscaling": false
+            }
+          }
+        ]
+      },
       "CreateEndpoint": {
         "type": "object",
         "required": [
@@ -1022,7 +1167,15 @@
             "description": "Required only for read_write; forbidden for read_only."
           },
           "autoscaling": {
-            "$ref": "#/components/schemas/AutoscalingBounds"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoscalingBounds"
+              },
+              {
+                "$ref": "#/components/schemas/ProjectComputeBounds"
+              }
+            ],
+            "description": "Use the historical limits for PG16 and the published regional runtime limits for DSGA. A bounds-only override uses the release default flavor."
           },
           "type": {
             "type": "string",
@@ -1036,10 +1189,51 @@
             "type": "string",
             "maxLength": 48,
             "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
-            "description": "Optional configured DSGA compute flavor ID in the project region and PostgreSQL major. Omit to use the catalog default."
+            "description": "Override with a current DSGA flavor. Without autoscaling use that flavor’s release defaults. Omit both fields to inherit project defaults."
+          },
+          "compute_defaults_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "For inherited DSGA sizing only. Send with catalog_version to reject stale previews."
+          },
+          "catalog_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Token for the current validated catalog in this PostgreSQL major and region. Match GET compute-defaults with the corresponding capability before previewing a selection."
           }
         },
-        "description": "type defaults to read_write. A writer requires a new password; a read_only endpoint must omit password and reuses the branch writer role verifier."
+        "description": "Type defaults to read_write. A retained writer needs the existing branch password. A read_only replica omits password. For DSGA, omitting flavor_id and autoscaling inherits project settings, including the first compute on a new storage branch. Explicit choices bypass saved defaults. PG16 does not accept DSGA fields.",
+        "dependentSchemas": {
+          "catalog_version": {
+            "anyOf": [
+              {
+                "required": [
+                  "compute_defaults_revision"
+                ]
+              },
+              {
+                "required": [
+                  "flavor_id"
+                ]
+              },
+              {
+                "required": [
+                  "autoscaling"
+                ]
+              }
+            ]
+          },
+          "compute_defaults_revision": {
+            "required": [
+              "catalog_version"
+            ],
+            "properties": {
+              "flavor_id": false,
+              "autoscaling": false
+            }
+          }
+        }
       },
       "Accepted": {
         "type": "object",
@@ -10793,6 +10987,11 @@
                 "type": "integer"
               }
             }
+          },
+          "catalog_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "DSGA catalog token shared by the runtime, its regional flavors and GET compute-defaults."
           },
           "default_bounds": {
             "$ref": "#/components/schemas/PostgresRuntime/properties/bounds",
@@ -40675,6 +40874,117 @@
             "$ref": "#/components/responses/Error"
           },
           "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/compute-defaults": {
+      "get": {
+        "operationId": "getProjectComputeDefaults",
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Read sizing defaults for new computes",
+        "description": "Project viewer or higher. Reads a ready managed DSGA project without allocating compute or waking a branch. A missing setting follows the release at revision zero.",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/project"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current project selection and preview guard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectComputeDefaults"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateProjectComputeDefaults",
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Save or reset defaults for future computes",
+        "description": "Project admin. Use the revision and catalog_version returned by GET. A stale version returns 409. Send inherited=true alone with both versions to reset. Existing instances, reservations and idle policies are unchanged.",
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "bearerToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/project"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProjectComputeDefaults"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current project selection and preview guard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectComputeDefaults"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
             "$ref": "#/components/responses/Error"
           },
           "422": {

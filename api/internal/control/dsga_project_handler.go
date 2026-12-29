@@ -89,6 +89,10 @@ func (s *server) dsgaCreationFailure(w http.ResponseWriter, r *http.Request, err
 		fail(w, r, 409, "writer_retirement_unconfirmed", "The previous writer retirement is not yet confirmed")
 	case errors.Is(err, errOrganizationQuota):
 		fail(w, r, 429, "organization_quota_exceeded", "Organization resources and pending creations exceed quota")
+	case errors.Is(err, errComputeDefaultsChanged):
+		fail(w, r, 409, "compute_defaults_changed", "Refresh the project defaults and current catalog before confirming your selection")
+	case errors.Is(err, errComputeDefaultsInvalid):
+		fail(w, r, 422, "invalid_compute_defaults", "Use a complete selection or inherit the defaults at the displayed revision")
 	case errors.Is(err, errDSGARuntimeUnavailable):
 		fail(w, r, 422, "postgres_runtime_unavailable", "Choose a configured PostgreSQL version and region")
 	case errors.Is(err, errDSGAProjectBounds):

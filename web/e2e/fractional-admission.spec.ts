@@ -44,7 +44,11 @@ test('UI new fractional Reader passes real runner admission and retains database
     await page.goto(`/#/projects/${project}/branches/${branch}`);
     await page.getByRole('button', { name: /^＋ (添加 Compute|创建 Endpoint)$/ }).click();
     await page.getByLabel('Compute 类型', { exact: true }).selectOption('read_only');
-    await page.getByLabel('计算资源预设', { exact: true }).selectOption('fractional');
+    // Keep the historical acceptance inputs explicit, independent of available presets.
+    await page.getByLabel('最小 CPU', { exact: true }).fill('250');
+    await page.getByLabel('最大 CPU', { exact: true }).fill('500');
+    await page.getByLabel('最小内存', { exact: true }).fill('1024');
+    await page.getByLabel('最大内存', { exact: true }).fill('2048');
     const creation = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname === `/api/v1/projects/${project}/endpoints` &&

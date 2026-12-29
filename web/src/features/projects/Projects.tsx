@@ -22,6 +22,7 @@ import { ManagedAuth } from '../auth/ManagedAuth';
 import { BackendCredentials } from '../credentials/BackendCredentials';
 import { Workbench } from '../sql/Workbench';
 import { Operations } from '../operations/Operations';
+import { ComputeDefaults } from './ComputeDefaults';
 import { CreateResource } from './CreateResources';
 import { ProjectPermissions } from '../identity/Organizations';
 import { Catalog } from '../catalog/Catalog';
@@ -230,6 +231,12 @@ export function ProjectWorkspace({
         showError={showError}
       />
     );
+  if (page === 'settings')
+    return project.id === projectId ? (
+      <ComputeDefaults key={project.id} project={project} />
+    ) : (
+      <div className="skeleton" />
+    );
   if (page === 'permissions')
     return <ProjectPermissions projectId={projectId} canAdmin={canAdmin} showError={showError} />;
   if ((page === 'query' || page === 'connect') && !canEdit)
@@ -242,6 +249,8 @@ export function ProjectWorkspace({
   if (page === 'restore')
     return (
       <Restore
+        project={project}
+        computeFlavors={publishedComputeChoices(capabilities, project)}
         branchComputeMode={project.branch_compute_mode}
         projectId={projectId}
         branches={branches}
@@ -259,6 +268,8 @@ export function ProjectWorkspace({
     const branch = branches.find((item) => item.id === branchId);
     return branch ? (
       <BranchDetail
+        key={JSON.stringify([projectId, branch.id])}
+        project={project}
         projectId={projectId}
         computeFlavors={publishedComputeChoices(capabilities, project)}
         branch={branch}
@@ -306,6 +317,8 @@ export function ProjectWorkspace({
         {showCreateBranch && (
           <CreateResource
             kind="branch"
+            endpointProject={project}
+            endpointRuntimes={publishedComputeChoices(capabilities, project)}
             branchComputeMode={project.branch_compute_mode}
             projectId={projectId}
             branches={branches}
@@ -516,6 +529,7 @@ const serviceDescriptions: Record<string, string> = {
   data_api: '面向 HTTP 客户端的 Postgres 接口',
 };
 function BranchDetail({
+  project,
   projectId,
   computeFlavors,
   branch,
@@ -525,6 +539,7 @@ function BranchDetail({
   showError,
 }: {
   projectId: string;
+  project: Project;
   computeFlavors?: Capabilities['compute_flavors'];
   branch: Branch;
   endpoints: Endpoint[];
@@ -555,6 +570,7 @@ function BranchDetail({
       {showCreateEndpoint && (
         <CreateResource
           kind="endpoint"
+          endpointProject={project}
           endpointRuntimes={computeFlavors}
           projectId={projectId}
           branchId={branch.id}

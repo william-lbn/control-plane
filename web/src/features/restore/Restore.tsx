@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { route } from '../../api';
-import type { Branch, BranchComputeMode } from '../../api';
+import type { Branch, BranchComputeMode, Project, PostgresRuntime } from '../../api';
 import { PageHeading, fmt, status } from '../../shared/ui';
 import { CreateResource } from '../projects/CreateResources';
 
 export function Restore({
+  project,
+  computeFlavors,
   projectId,
   branchComputeMode,
   branches,
@@ -13,6 +15,8 @@ export function Restore({
   onChanged,
 }: {
   projectId: string;
+  project: Project;
+  computeFlavors: PostgresRuntime[];
   branchComputeMode?: BranchComputeMode;
   branches: Branch[];
   enabled: boolean;
@@ -127,6 +131,8 @@ export function Restore({
       {open && (
         <CreateResource
           kind="branch"
+          endpointProject={project}
+          endpointRuntimes={computeFlavors}
           branchComputeMode={branchComputeMode}
           projectId={projectId}
           branchId={source}

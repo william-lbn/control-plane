@@ -1,5 +1,5 @@
-import { decodeAPIResponse } from './shared/apiResponse';
-export { ApiError } from './shared/apiResponse';
+import { decodeAPIResponse } from './shared/apiResponse.ts';
+export { ApiError } from './shared/apiResponse.ts';
 
 export type User = { id: string; username: string; role: string; sso_organization_id?: string };
 export type Organization = {
@@ -103,6 +103,7 @@ type ComputeBounds = {
   max_memory_mib: number;
 };
 export type PostgresRuntime = {
+  catalog_version?: string;
   fixed_cpu_only?: boolean;
   memory_birth_ranges?: MemoryBirthRange[];
   min_selectable_max_cpu_milli?: number;

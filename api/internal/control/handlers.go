@@ -365,6 +365,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.Handle("POST /api/v1/projects/{project}/branches/{branch}/catalog-identities/{binding}/observe-current", s.auth(http.HandlerFunc(s.catalogObserveCurrent), true))
 	mux.Handle("GET /api/v1/projects/{project}/branches/{branch}/default-database-owner", s.auth(http.HandlerFunc(s.defaultDatabaseOwnerRead), false))
 	mux.Handle("PATCH /api/v1/projects/{project}/branches/{branch}/default-database-owner", s.auth(http.HandlerFunc(s.defaultDatabaseOwnerMutation), true))
+	mux.Handle("GET /api/v1/projects/{project}/compute-defaults", s.auth(http.HandlerFunc(s.projectComputeDefaults), false))
+	mux.Handle("PATCH /api/v1/projects/{project}/compute-defaults", s.auth(http.HandlerFunc(s.projectComputeDefaults), true))
 	mux.Handle("GET /api/v1/projects/{project}/endpoints", s.auth(http.HandlerFunc(s.endpoints), false))
 	mux.Handle("POST /api/v1/projects/{project}/endpoints", s.auth(http.HandlerFunc(s.createEndpoint), true))
 	mux.Handle("GET /api/v1/projects/{project}/endpoints/{endpoint}", s.auth(http.HandlerFunc(s.endpoint), false))

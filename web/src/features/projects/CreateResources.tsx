@@ -20,28 +20,30 @@ import {
   computeRequest,
   matchingComputeChoices,
   resourceRange,
+  sizingSummary,
   defaultBirthBounds,
   publishedComputeChoices,
   usesPublishedBounds,
   validBirthSizing,
   validSizing,
 } from '../compute/sizing';
+import type { Bounds } from '../compute/sizing';
+import { canCreateEndpoint, endpointComputeFields, validLegacyBounds } from './endpointDefaults';
+import type { EndpointProject } from './endpointDefaults';
+import { useEndpointDefaults } from './useEndpointDefaults';
 import { branchComputeFields } from './branchComputeFields';
 
 type Kind = 'project' | 'branch' | 'endpoint';
-type Bounds = {
-  min_cpu_milli: number;
-  max_cpu_milli: number;
-  min_memory_mib: number;
-  max_memory_mib: number;
-};
-
-const initialBounds: Bounds = {
-  min_cpu_milli: 1000,
-  max_cpu_milli: 2000,
-  min_memory_mib: 1024,
-  max_memory_mib: 3072,
-};
+// Some legacy inline branch requests have no catalog entry. An empty
+// field is deliberately invalid until the user has entered a number.
+function emptyBounds(): Bounds {
+  return {
+    min_cpu_milli: NaN,
+    max_cpu_milli: NaN,
+    min_memory_mib: NaN,
+    max_memory_mib: NaN,
+  };
+}
 
 const runtimeIdentity = (value: PostgresRuntime) =>
   `${value.postgres_version}:${value.region_id}${value.flavor_id ? `:${value.flavor_id}` : ''}`;
@@ -55,12 +57,13 @@ function defaultRuntime(choices: PostgresRuntime[]) {
 
 export function CreateResource({
   kind,
-  organizationId = 'local',
+  organizationId,
   projectId,
   branches = [],
   branchId,
   writerExists = false,
   endpointRuntimes = [],
+  endpointProject,
   allowHistorical = false,
   restoreOnly = false,
   branchComputeMode,
@@ -74,6 +77,7 @@ export function CreateResource({
   branchId?: string;
   writerExists?: boolean;
   endpointRuntimes?: PostgresRuntime[];
+  endpointProject?: EndpointProject;
   allowHistorical?: boolean;
   restoreOnly?: boolean;
   branchComputeMode?: BranchComputeMode;
@@ -205,12 +209,23 @@ export function CreateResource({
     writerExists ? 'read_only' : 'read_write',
   );
   const [password, setPassword] = useState('');
-  const endpointRuntime = defaultRuntime(endpointRuntimes);
-  const drafts = useRef(new Map<string, Bounds>());
-  const [bounds, setBounds] = useState<Bounds>(
-    endpointRuntime ? defaultBirthBounds(endpointRuntime) : initialBounds,
+  const defaults = useEndpointDefaults(
+    kind === 'endpoint' ? endpointProject : undefined,
+    projectId,
   );
-  const [runtimes, setRuntimes] = useState<PostgresRuntime[]>(endpointRuntimes);
+  const [override, setOverride] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
+  const accessDenied =
+    forbidden || (kind === 'endpoint' && !canCreateEndpoint(endpointProject, projectId));
+  const [awaitingReceipt, setAwaitingReceipt] = useState(false);
+  const inheriting = defaults.enabled && !override;
+  const endpointRuntime = defaults.enabled ? undefined : defaultRuntime(endpointRuntimes);
+  const drafts = useRef(new Map<string, Bounds>());
+  const [bounds, setBounds] = useState<Bounds>(() =>
+    endpointRuntime ? defaultBirthBounds(endpointRuntime) : emptyBounds(),
+  );
+  const [published, setRuntimes] = useState<PostgresRuntime[]>(endpointRuntimes);
+  const runtimes = defaults.enabled ? (defaults.preview?.choices ?? []) : published;
   const [runtimeKey, setRuntimeKey] = useState(
     endpointRuntime ? runtimeIdentity(endpointRuntime) : '',
   );
@@ -218,7 +233,7 @@ export function CreateResource({
   const [rejectedRuntime, setRejectedRuntime] = useState<PostgresRuntime>();
   const [refreshNotice, setRefreshNotice] = useState('');
   const [runtimeRevision, setRuntimeRevision] = useState(0);
-  const selectRuntime = kind === 'project' || kind === 'endpoint';
+  const selectRuntime = kind === 'project' || (kind === 'endpoint' && !inheriting);
   const selectedRuntime = runtimes.find(
     (value) => runtimeIdentity(value) === runtimeKey && canCreateRuntime(value),
   );
@@ -245,17 +260,47 @@ export function CreateResource({
   const resourceLimits = selectedRuntime?.bounds;
   const managedRuntime =
     selectedRuntime && usesPublishedBounds(selectedRuntime) ? selectedRuntime : undefined;
-  const sizingValid = !managedRuntime || validBirthSizing(bounds, managedRuntime);
+  const endpointFields =
+    defaults.ready && defaults.preview && endpointProject
+      ? endpointComputeFields(
+          endpointProject,
+          defaults.preview.value,
+          inheriting ? defaults.preview.runtime : selectedRuntime,
+          inheriting ? null : bounds,
+        )
+      : undefined;
+  const branchCompute = branchComputeFields(
+    branchComputeMode,
+    includeWriter,
+    password,
+    computeRequest(bounds),
+  );
+  const withEndpoint = branchCompute.create_endpoint;
+  const targetValid =
+    kind === 'project' ? !!organizationId : !!projectId && (kind !== 'endpoint' || !!branchId);
+  const sizingValid =
+    targetValid &&
+    !accessDenied &&
+    (defaults.enabled
+      ? !!endpointFields
+      : kind === 'branch'
+        ? !withEndpoint ||
+          ((!runtimes.length || !!selectedRuntime) && validLegacyBounds(bounds, selectedRuntime))
+        : !!selectedRuntime &&
+          (managedRuntime
+            ? validBirthSizing(bounds, managedRuntime)
+            : validLegacyBounds(bounds, selectedRuntime)));
   // On refresh a withdrawn flavor has no selectedRuntime. Retain the exact
   // draft and offer equivalent choices before asking the user to start over.
   const matchingSource = managedRuntime ?? (!selectedRuntime ? rejectedRuntime : undefined);
   const matching =
-    matchingSource && usesPublishedBounds(matchingSource) && (!selectedRuntime || !sizingValid)
+    selectRuntime &&
+    (!defaults.enabled || defaults.ready) &&
+    matchingSource &&
+    usesPublishedBounds(matchingSource) &&
+    (!selectedRuntime || !sizingValid)
       ? matchingComputeChoices(runtimes, matchingSource, bounds)
       : [];
-
-  const branchCompute = branchComputeFields(branchComputeMode, includeWriter, password, bounds);
-  const withEndpoint = branchCompute.create_endpoint;
 
   const [busy, setBusy] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -281,10 +326,29 @@ export function CreateResource({
   const resetKey = () => {
     requestKey.current = '';
   };
-  const setBound = (key: keyof Bounds, value: number) => {
-    setBounds((current) => ({ ...current, [key]: value }));
+  const fieldsLocked = busy || !!operation || accessDenied || awaitingReceipt;
+  const sizingDisabled = fieldsLocked || (defaults.enabled && !defaults.ready);
+  function changeBounds(next: Bounds) {
+    if (runtimeKey) drafts.current.set(runtimeKey, next);
+    setBounds(next);
     resetKey();
-  };
+  }
+
+  function toggleInheritance() {
+    if (sizingDisabled || !defaults.preview) return;
+    // First override starts with the exact preview. Subsequent toggles keep
+    // the user's custom draft separate from any newly loaded project values.
+    if (inheriting && !runtimeKey && defaults.preview.runtime) {
+      const key = runtimeIdentity(defaults.preview.runtime);
+      const initial = computeRequest(defaults.preview.value.autoscaling);
+      drafts.current.set(key, initial);
+      setRuntimeKey(key);
+      setBounds(initial);
+    }
+    setOverride(!override);
+    setError('');
+    resetKey();
+  }
 
   async function refreshSizing() {
     if (busy || operation || !rejectedRuntime) return;
@@ -316,20 +380,13 @@ export function CreateResource({
         ? validBirthSizing(bounds, current)
         : validSizing(bounds, current.bounds, current.memory_slot_mib);
       setRuntimeKey(key);
-      if (!valid) {
-        // Preserve a rejected managed draft. A live capacity refresh must
-        // never select a larger (potentially billable) compute on its own.
-        if (!usesPublishedBounds(current)) setBounds(defaultBirthBounds(current));
-        resetKey();
-      }
+      if (!valid) resetKey();
       setRuntimeRevision((n) => n + 1);
       setRejectedRuntime(undefined);
       setRefreshNotice(
         valid
           ? '已更新可用规格，保留了当前选择。请确认后再提交。'
-          : usesPublishedBounds(current)
-            ? '当前规格已变化，已保留你的填写内容。请调整资源或选择合适的规格后再提交。'
-            : '原范围已不可用，已载入有效的资源范围。请确认后再提交。',
+          : '当前规格已变化，已保留你的填写内容。请调整资源或选择合适的规格后再提交。',
       );
     } catch {
       if (mounted.current) setRefreshNotice('获取规格失败，已保留当前填写内容，请稍后再试。');
@@ -394,7 +451,7 @@ export function CreateResource({
     let received = false;
     const path =
       kind === 'project'
-        ? `/api/v1/organizations/${encodeURIComponent(organizationId)}/projects`
+        ? `/api/v1/organizations/${encodeURIComponent(organizationId!)}/projects`
         : kind === 'branch'
           ? `${projectPath(projectId || '')}/branches`
           : `${projectPath(projectId || '')}/endpoints`;
@@ -435,9 +492,13 @@ export function CreateResource({
           : {
               branch_id: branchId,
               type: endpointType,
-              ...(selectedRuntime?.flavor_id ? { flavor_id: selectedRuntime.flavor_id } : {}),
               ...(endpointType === 'read_write' ? { password } : {}),
-              autoscaling: computeRequest(bounds),
+              ...(defaults.enabled
+                ? endpointFields
+                : {
+                    ...(selectedRuntime?.flavor_id ? { flavor_id: selectedRuntime.flavor_id } : {}),
+                    autoscaling: computeRequest(bounds),
+                  }),
             };
     try {
       if (!requestKey.current) requestKey.current = newRequestKey();
@@ -450,6 +511,7 @@ export function CreateResource({
         body: JSON.stringify(body),
       });
       received = true;
+      setAwaitingReceipt(false);
       setPassword('');
       setResourceId(accepted.resource.id);
       setOperationProject(accepted.resource.project_id || accepted.resource.id);
@@ -461,7 +523,15 @@ export function CreateResource({
       );
     } catch (reason) {
       if (!mounted.current) return;
-      if (
+      if (!received && defaults.enabled) {
+        if (!(reason instanceof ApiError) || reason.status >= 500 || reason.status === 408) {
+          setAwaitingReceipt(true);
+        } else if (reason.status === 403 || reason.status === 401) {
+          setForbidden(true);
+        } else if (!awaitingReceipt && [409, 412, 422].includes(reason.status)) {
+          defaults.invalidate();
+        }
+      } else if (
         !received &&
         selectRuntime &&
         reason instanceof ApiError &&
@@ -541,13 +611,72 @@ export function CreateResource({
               : '请求会生成持久 Operation，依次调谐 Storage Controller、NeonVM 和 Proxy，并在 SQL 探针成功后标记就绪。'}
         </p>
         <form onSubmit={submit}>
+          {accessDenied && (
+            <p role="alert">
+              当前项目或账号无法创建计算实例。已保留输入，请核对项目状态和权限后重新打开。
+            </p>
+          )}
+          {awaitingReceipt && !operation && (
+            <p role="alert">尚未确认创建结果。请先查看操作记录。再次提交会沿用原请求编号和参数。</p>
+          )}
+          {defaults.enabled && (
+            <div className="sizing-review">
+              <strong>{inheriting ? '使用项目默认值' : '仅本次自定义'}</strong>
+              {defaults.error ? (
+                <p role="alert">{defaults.error} 当前输入已保留，暂时无法提交。</p>
+              ) : !defaults.ready ? (
+                <p role="status">正在读取项目默认值和可用规格…</p>
+              ) : defaults.preview?.runtime ? (
+                <p role="status">
+                  {defaults.preview.value.inherited ? '项目沿用平台默认值' : '项目默认值'}
+                  {' · '}
+                  {defaults.preview.value.flavor_id}
+                  {' · '}
+                  {sizingSummary(defaults.preview.value.autoscaling)}
+                </p>
+              ) : (
+                <p role="alert">
+                  项目默认规格已失效。请为本次创建选择可用规格，或更新项目默认值后重新读取。
+                </p>
+              )}
+              <p className="subtle-note">
+                仅设置本次新建实例的 CPU 和内存。现有实例和项目默认值保持不变。
+              </p>
+              <button
+                type="button"
+                className="button"
+                disabled={sizingDisabled || (!inheriting && !defaults.preview?.runtime)}
+                onClick={toggleInheritance}
+              >
+                {inheriting ? '仅本次自定义' : '恢复项目默认值'}
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={fieldsLocked || defaults.pending}
+                onClick={() => {
+                  resetKey();
+                  setError('');
+                  defaults.reload();
+                }}
+              >
+                重新读取默认值和规格
+              </button>
+              {override && defaults.ready && runtimeKey && !selectedRuntime && (
+                <p role="alert">
+                  原规格已不可用。已保留输入，请选择其他规格。
+                  {validLegacyBounds(bounds) && sizingSummary(bounds)}
+                </p>
+              )}
+            </div>
+          )}
           {selectRuntime && (
             <label className="create-field">
               {kind === 'project' ? 'PostgreSQL 版本与地域' : 'Compute 规格'}
               <select
                 aria-label={kind === 'project' ? 'PostgreSQL 版本与地域' : 'Compute 规格'}
-                value={runtimeKey}
-                disabled={busy || !!operation}
+                value={selectedRuntime ? runtimeKey : ''}
+                disabled={sizingDisabled}
                 onChange={(event) => {
                   const value = runtimes.find(
                     (item) => runtimeIdentity(item) === event.target.value,
@@ -558,13 +687,20 @@ export function CreateResource({
                   if (rejectedRuntime) setError('');
                   setRejectedRuntime(undefined);
                   setRefreshNotice('');
-                  setBounds(defaultBirthBounds(value, drafts.current.get(key)));
+                  setBounds(
+                    drafts.current.get(key) ??
+                      (defaults.preview?.runtime === value
+                        ? computeRequest(defaults.preview.value.autoscaling)
+                        : defaultBirthBounds(value)),
+                  );
                   resetKey();
                 }}
               >
                 {!selectedRuntime && (
                   <option value="">
-                    {kind === 'endpoint' ? '此项目当前没有可创建的规格' : '请选择可用规格'}
+                    {kind === 'endpoint' && !runtimes.length
+                      ? '此项目当前没有可创建的规格'
+                      : '请选择可用规格'}
                   </option>
                 )}
                 {runtimes.map((value) => (
@@ -782,6 +918,7 @@ export function CreateResource({
                 <select
                   aria-label="Compute 类型"
                   value={endpointType}
+                  disabled={fieldsLocked}
                   onChange={(e) => {
                     setEndpointType(e.target.value as 'read_write' | 'read_only');
                     resetKey();
@@ -811,6 +948,7 @@ export function CreateResource({
                   maxLength={256}
                   autoComplete="new-password"
                   value={password}
+                  disabled={fieldsLocked}
                   onChange={(e) => {
                     setPassword(e.target.value);
                     resetKey();
@@ -824,7 +962,8 @@ export function CreateResource({
                 </small>
               </label>
             )}
-          {(kind !== 'branch' || withEndpoint) &&
+          {!inheriting &&
+            (kind !== 'branch' || withEndpoint) &&
             (!selectRuntime || !!selectedRuntime) &&
             (managedRuntime ? (
               <>
@@ -834,109 +973,60 @@ export function CreateResource({
                   limits={managedRuntime.bounds}
                   memoryStep={managedRuntime.memory_slot_mib}
                   birth={birthChoices(managedRuntime)}
-                  defaults={defaultBirthBounds(managedRuntime)}
+                  defaults={
+                    defaults.preview?.runtime === managedRuntime
+                      ? defaults.preview.value.autoscaling
+                      : defaultBirthBounds(managedRuntime)
+                  }
                   inputHints={computeInputHints(runtimes, managedRuntime)}
-                  disabled={busy || !!operation}
-                  onChange={(next) => {
-                    if (validBirthSizing(next, managedRuntime))
-                      drafts.current.set(runtimeKey, next);
-                    setBounds(next);
-                    resetKey();
-                  }}
+                  disabled={sizingDisabled}
+                  onChange={changeBounds}
                 />
               </>
             ) : (
               <div className="form-grid create-bounds">
-                {(!selectRuntime ||
-                  (kind === 'endpoint' && selectedRuntime?.memory_scaling === 'vm')) && (
-                  <>
-                    <label>
-                      资源预设
-                      <select
-                        aria-label="计算资源预设"
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value === 'fractional') {
-                            setBounds({
-                              min_cpu_milli: 250,
-                              max_cpu_milli: 500,
-                              min_memory_mib: 1024,
-                              max_memory_mib: 2048,
-                            });
-                            resetKey();
-                          } else if (e.target.value === 'integer') {
-                            setBounds(initialBounds);
-                            resetKey();
-                          }
-                        }}
-                      >
-                        <option value="">选择配置</option>
-                        <option value="fractional">0.25–0.5 vCPU / 1–2 GiB</option>
-                        <option value="integer">整数 CPU 兼容配置</option>
-                      </select>
+                <p className="subtle-note">
+                  上下限相同表示固定大小。按 mCPU 和 MiB 填写，最小值不能超过最大值。
+                  {resourceLimits && <> 当前范围为 {resourceRange(resourceLimits)}。</>}
+                  {kind === 'branch' &&
+                    !selectedRuntime &&
+                    (runtimes.length
+                      ? ' 此项目暂无可创建的规格，可取消同时创建计算节点。'
+                      : ' 当前没有可用的默认范围，请填写四项资源值。')}
+                </p>
+                {(
+                  [
+                    ['min_cpu_milli', '最小 CPU'],
+                    ['max_cpu_milli', '最大 CPU'],
+                    ['min_memory_mib', '最小内存'],
+                    ['max_memory_mib', '最大内存'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const cpu = key.endsWith('_milli');
+                  return (
+                    <label key={key}>
+                      {label}（{cpu ? 'mCPU' : 'MiB'}）
+                      <input
+                        type="number"
+                        required
+                        aria-label={label}
+                        value={Number.isFinite(bounds[key]) ? bounds[key] : ''}
+                        min={cpu ? resourceLimits?.min_cpu_milli : resourceLimits?.min_memory_mib}
+                        max={cpu ? resourceLimits?.max_cpu_milli : resourceLimits?.max_memory_mib}
+                        step={cpu ? undefined : selectedRuntime?.memory_slot_mib}
+                        disabled={sizingDisabled}
+                        onChange={(event) =>
+                          changeBounds({ ...bounds, [key]: event.currentTarget.valueAsNumber })
+                        }
+                      />
                     </label>
-                    <p className="subtle-note">
-                      小数 CPU 使用 agent 的 250m / 1Gi 比例；新 Endpoint 可设 250m。已有 VM
-                      不可越过创建时的硬件下限。逻辑 CPU 预算与 QEMU overcommit 硬配额不同。
-                    </p>
-                  </>
+                  );
+                })}
+                {sizingValid ? (
+                  <p role="status">{sizingSummary(bounds)}</p>
+                ) : (
+                  <p role="alert">请按当前规格填写四个正整数，并核对上下限及内存步长。</p>
                 )}
-                <label>
-                  最小 CPU（mCPU）
-                  <input
-                    type="number"
-                    required
-                    aria-label="最小 CPU"
-                    value={bounds.min_cpu_milli}
-                    min={resourceLimits?.min_cpu_milli || 250}
-                    max={resourceLimits?.max_cpu_milli || 2000}
-                    step={250}
-                    disabled={busy || !!operation}
-                    onChange={(event) => setBound('min_cpu_milli', Number(event.target.value))}
-                  />
-                </label>
-                <label>
-                  最大 CPU（mCPU）
-                  <input
-                    type="number"
-                    required
-                    aria-label="最大 CPU"
-                    value={bounds.max_cpu_milli}
-                    min={resourceLimits?.min_cpu_milli || 250}
-                    max={resourceLimits?.max_cpu_milli || 2000}
-                    step={250}
-                    disabled={busy || !!operation}
-                    onChange={(event) => setBound('max_cpu_milli', Number(event.target.value))}
-                  />
-                </label>
-                <label>
-                  最小内存（MiB）
-                  <input
-                    type="number"
-                    required
-                    aria-label="最小内存"
-                    value={bounds.min_memory_mib}
-                    min={resourceLimits?.min_memory_mib || 1024}
-                    max={resourceLimits?.max_memory_mib || 3072}
-                    step={selectedRuntime?.memory_slot_mib || 1024}
-                    disabled={busy || !!operation}
-                    onChange={(event) => setBound('min_memory_mib', Number(event.target.value))}
-                  />
-                </label>
-                <label>
-                  最大内存（MiB）
-                  <input
-                    type="number"
-                    required
-                    aria-label="最大内存"
-                    value={bounds.max_memory_mib}
-                    min={resourceLimits?.min_memory_mib || 1024}
-                    max={resourceLimits?.max_memory_mib || 3072}
-                    step={selectedRuntime?.memory_slot_mib || 1024}
-                    disabled={busy || !!operation}
-                    onChange={(event) => setBound('max_memory_mib', Number(event.target.value))}
-                  />
-                </label>
               </div>
             ))}
           {matching.length > 0 && (
@@ -949,7 +1039,7 @@ export function CreateResource({
                   className="button"
                   type="button"
                   key={runtimeIdentity(row)}
-                  disabled={busy || !!operation}
+                  disabled={sizingDisabled}
                   onClick={() => {
                     const key = runtimeIdentity(row);
                     drafts.current.set(key, computeRequest(bounds));

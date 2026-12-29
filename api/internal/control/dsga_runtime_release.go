@@ -105,6 +105,10 @@ func selectDSGAFlavorPolicy(namespace string, version uint32, region, flavor str
 	if err != nil {
 		return dsgaProjectPolicy{}, err
 	}
+	return selectDSGAFlavorFrom(policies, version, region, flavor)
+}
+
+func selectDSGAFlavorFrom(policies []dsgaProjectPolicy, version uint32, region, flavor string) (dsgaProjectPolicy, error) {
 	var selected dsgaProjectPolicy
 	count := 0
 	for _, policy := range policies {
@@ -124,6 +128,7 @@ func selectDSGAFlavorPolicy(namespace string, version uint32, region, flavor str
 // 公开投影仅包含产品选择项，绝不返回镜像、Service UID、节点或私有凭据来源。
 // create_enabled表示平台开关，不表示创建完成；实际就绪仍由Operation及SQL回读决定。
 type postgresRuntimeOption struct {
+	CatalogVersion      string              `json:"catalog_version,omitempty"`
 	FixedCPUOnly        bool                `json:"fixed_cpu_only,omitempty"`
 	DefaultBounds       *createBounds       `json:"default_bounds,omitempty"`
 	PostgresVersion     uint32              `json:"postgres_version"`
@@ -164,10 +169,21 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 	}
 	enabled := creationEnabled() && os.Getenv("NEON_DSGA_CREATE_ENABLED") == "true" && len(s.idempotencyKey) >= 32
 	birthRanges := s.birthRanges.forPolicies(policies)
+	type scope struct {
+		major  uint32
+		region string
+	}
+	versions := make(map[scope]string)
 	for i, p := range policies {
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
 			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
 			MemoryBirthRanges: birthRanges[i]}
+		key := scope{option.PostgresVersion, option.RegionID}
+		if versions[key] == "" {
+			defaults := projectComputeDefaults{PostgresVersion: key.major, RegionID: key.region}
+			versions[key] = defaults.catalog(policies).version
+		}
+		option.CatalogVersion = versions[key]
 		if p.ComputeSizing != nil {
 			initial := p.initialBounds()
 			option.DefaultBounds = &initial

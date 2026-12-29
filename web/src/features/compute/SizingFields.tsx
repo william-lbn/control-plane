@@ -271,6 +271,43 @@ export function SizingFields({
           </select>
         </label>
       )}
+      {cpuLocked && memoryTargets && limits.min_memory_mib < limits.max_memory_mib && (
+        <div className="sizing-review">
+          {(['min_memory_mib', 'max_memory_mib'] as const).map((key) => {
+            const low = key === 'min_memory_mib';
+            if (fixed && !low) return null;
+            const label = fixed ? '固定内存' : low ? '内存下限' : '内存上限';
+            const selected = value[key];
+            if (
+              !Number.isSafeInteger(selected) ||
+              selected < limits.min_memory_mib ||
+              selected > limits.max_memory_mib ||
+              selected % memoryStep !== 0
+            )
+              return <p key={key}>请先按步长填写{label}。</p>;
+            return (
+              <label key={key}>
+                {label} · {selected / 1024} GiB
+                <input
+                  type="range"
+                  min={limits.min_memory_mib}
+                  max={limits.max_memory_mib}
+                  step={memoryStep}
+                  value={selected}
+                  aria-label={label}
+                  aria-valuetext={selected / 1024 + ' GiB'}
+                  aria-describedby={description}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    const result = { ...value, [key]: event.currentTarget.valueAsNumber };
+                    edit(fixed ? fixedBounds(result) : result);
+                  }}
+                />
+              </label>
+            );
+          })}
+        </div>
+      )}
       {(!choices || manualMemory) &&
         field(
           'min_memory_mib',

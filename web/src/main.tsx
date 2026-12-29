@@ -242,6 +242,12 @@ function App() {
                 <span>ƒ</span>Functions
               </a>
               <a
+                className={page === 'settings' ? 'active' : ''}
+                href={route(projectId, 'settings')}
+              >
+                项目设置
+              </a>
+              <a
                 className={page === 'permissions' ? 'active' : ''}
                 href={route(projectId, 'permissions')}
               >

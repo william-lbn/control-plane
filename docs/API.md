@@ -1,7 +1,7 @@
 # 实际 API 合同
 
 OpenAPI 3 合同的权威源是 [openapi-v1.json](../contracts/openapi-v1.json)。
-版本 0.93.0，235 个路径、327 个操作，全部拥有稳定且唯一的 operationId。
+版本 0.94.0，236 个路径、329 个操作，全部拥有稳定且唯一的 operationId。
 运行 Swagger 位于 `/api/docs`，JSON 位于 `/api/openapi.json`。
 本合同是自托管 `/api/v1`，不声称兼容 Neon SaaS `/api/v2`。
 
@@ -17,6 +17,8 @@ Session：POST /auth/login，浏览器保存 Session/CSRF Cookie。Cookie 写请
 资源并未因为 202 自动就绪；查询 Operation 等待 succeeded，failed 时保存
 request_id/operation_id/error_code，再由显式 retry 接口恢复可重试操作。
 版本、参数、密码规则和每个错误响应均以 JSON 合同及实际 handler 为准。
+
+[项目计算默认值与创建时覆盖](PROJECT-COMPUTE-DEFAULTS.md)说明新实例的继承规则、修订冲突和恢复发行默认值的方法。
 
 ## 2. 操作索引
 
@@ -351,6 +353,8 @@ request_id/operation_id/error_code，再由显式 retry 接口恢复可重试操
 | GET | `/api/v1/projects/{project}/branches/{branch}/functions/{slug}/usage` | `getFunctionUsage` | 200 |
 | GET | `/api/v1/projects/{project}/endpoints/{endpoint}/sizing` | `getEndpointSizing` | 200 |
 | GET | `/api/v1/projects/{project}/endpoints/{endpoint}/autoscaling` | `getEndpointMemoryAutoscaling` | 200 |
+| GET | `/api/v1/projects/{project}/compute-defaults` | `getProjectComputeDefaults` | 200 |
+| PATCH | `/api/v1/projects/{project}/compute-defaults` | `updateProjectComputeDefaults` | 200 |
 
 ## 3. 实现映射与演进
 
