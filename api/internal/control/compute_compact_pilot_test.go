@@ -49,6 +49,8 @@ func compactPilotInput(t *testing.T, pg uint32) (computePilot, dsgaProjectPolicy
 	v.ProtocolVersion, v.RuntimeContractVersion = plan.VM.ProtocolVersion, plan.VM.RuntimeContractVersion
 	v.CompactBoot, v.ResourceLimits, v.RunnerPodResources = plan.VM.CompactBoot, plan.VM.ResourceLimits, plan.VM.RunnerPodResources
 	v.GenericGuest.PostgresBirth = plan.VM.GenericGuest.PostgresBirth
+	// Leave room for both original roles and the page-counter batches.
+	v.CompactBoot.KernelCoreKiB = 90 * 1024
 	v.supply().Targets, v.supply().Automatic = plan.VM.supply().Targets, plan.VM.supply().Automatic
 	reference := func(previous, token string) string {
 		return strings.Split(previous, "@")[0] + "@sha256:" + strings.Repeat(token, 64)
@@ -147,5 +149,79 @@ func TestCompactPilotRejectsIdentityDrift(t *testing.T) {
 		if p.compactProjection(base, trial) {
 			t.Fatal("accepted drift", field)
 		}
+	}
+}
+
+func TestCompactSignedHelperEnvelope(t *testing.T) {
+	for _, pg := range []uint32{17, 18} {
+		p, base, trial := compactPilotInput(t, pg)
+		v := &trial.Creation.VM
+		var doc map[string]any
+		if json.Unmarshal(v.GenericGuest.PolicyTemplates, &doc) != nil {
+			t.Fatal("templates")
+		}
+		var helper compactArrayHelper
+		for _, item := range doc["templates"].([]any) {
+			entry := item.(map[string]any)
+			if entry["asset"] != "dsga-native-birth.json" {
+				continue
+			}
+			policy := entry["policy"].(map[string]any)
+			if json.Unmarshal(ordinaryBytes(t, policy), &helper) != nil || !helper.valid() {
+				t.Fatal("original helper")
+			}
+			amount := helper.Address / 2
+			helper.Address -= amount
+			helper.Reserve -= amount
+			policy["array_helper_address_space_max_bytes"] = helper.Address
+			policy["array_helper_reserve_bytes"] = helper.Reserve
+		}
+		v.GenericGuest.PolicyTemplates = ordinaryBytes(t, doc)
+		if p.compactProjection(base, trial) {
+			t.Fatal("accepted missing material")
+		}
+		p.Compact.ArrayHelper = &helper
+		if !p.compactProjection(base, trial) {
+			t.Fatalf("PG%d signed narrowing", pg)
+		}
+		helper.Reserve += 4096
+		if p.compactProjection(base, trial) {
+			t.Fatal("accepted mismatched reserve")
+		}
+	}
+}
+
+func TestCompactHelperRejectsInvalidChanges(t *testing.T) {
+	before := compactArrayHelper{64 << 20, 1 << 20, 65 << 20, strings.Repeat("a", 64)}
+	policy := func(h compactArrayHelper) json.RawMessage {
+		return ordinaryBytes(t, struct {
+			compactArrayHelper
+			Version uint32 `json:"array_helper_protocol_version"`
+			Page    uint32 `json:"page_bytes"`
+		}{h, 1, 4096})
+	}
+	for _, tc := range []compactArrayHelper{
+		{32 << 20, 1 << 20, 34 << 20, before.ELF},
+		{32 << 20, 1 << 19, 33 << 20, before.ELF},
+		{32 << 20, 1 << 20, 33 << 20, strings.Repeat("b", 64)},
+		{65 << 20, 1 << 20, 66 << 20, before.ELF},
+		{32 << 20, 1 << 20, 32 << 20, before.ELF},
+		{32<<20 + 1, 1 << 20, 33<<20 + 1, before.ELF},
+	} {
+		if tc.matches(policy(before), policy(tc)) {
+			t.Fatal("invalid signed helper", tc)
+		}
+	}
+}
+
+func TestCompactNormalIncludesKernelAndCounterGap(t *testing.T) {
+	p, base, trial := compactPilotInput(t, 17)
+	trial.Creation.VM.CompactBoot.KernelCoreKiB = 94 * 1024
+	if !p.compactProjection(base, trial) {
+		t.Fatal("exact fit")
+	}
+	trial.Creation.VM.CompactBoot.KernelCoreKiB += 4
+	if p.compactProjection(base, trial) {
+		t.Fatal("one page beyond the ceiling")
 	}
 }

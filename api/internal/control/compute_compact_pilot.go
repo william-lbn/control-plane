@@ -15,11 +15,47 @@ const compactPilotVersion = "neon-compact-compute-pilot/v1"
 // These pins come from a separately reviewed assembly, not the tenant create payload.
 // The full catalog digest also binds the approved budgets, templates and site identities.
 type compactPilotMaterial struct {
-	Release  string `json:"releaseSHA256"`
-	Assembly string `json:"assemblySHA256"`
-	Native   string `json:"nativeSHA256"`
-	Guest    string `json:"guest"`
-	Kernel   string `json:"kernel"`
+	Release     string              `json:"releaseSHA256"`
+	Assembly    string              `json:"assemblySHA256"`
+	Native      string              `json:"nativeSHA256"`
+	Guest       string              `json:"guest"`
+	Kernel      string              `json:"kernel"`
+	ArrayHelper *compactArrayHelper `json:"arrayHelper,omitempty"`
+}
+
+// Only a separately pinned Compact release may tighten the ordinary
+// helper. Neither the tenant nor a sizing request supplies these fields.
+type compactArrayHelper struct {
+	Address dsgapi.Uint64 `json:"array_helper_address_space_max_bytes"`
+	Locked  dsgapi.Uint64 `json:"array_helper_memlock_upper_bytes"`
+	Reserve dsgapi.Uint64 `json:"array_helper_reserve_bytes"`
+	ELF     string        `json:"array_helper_elf_sha256"`
+}
+
+func (h compactArrayHelper) valid() bool {
+	const page = 4096
+	return compactReceiptHex.MatchString(h.ELF) && h.ELF != strings.Repeat("0", 64) &&
+		h.Locked >= page && h.Locked <= 1<<20 && h.Locked%page == 0 &&
+		h.Address >= 1<<20 && h.Address%page == 0 && h.Locked < h.Address &&
+		h.Reserve > h.Address && h.Reserve < 1<<63 && h.Reserve%page == 0
+}
+
+func (h compactArrayHelper) matches(before, after json.RawMessage) bool {
+	var previous, selected compactArrayHelper
+	var source struct {
+		Version  uint32          `json:"array_helper_protocol_version"`
+		Page     uint32          `json:"page_bytes"`
+		Provider json.RawMessage `json:"array_provider"`
+	}
+	if json.Unmarshal(before, &source) != nil || source.Version != 1 || source.Page != 4096 || source.Provider != nil ||
+		json.Unmarshal(before, &previous) != nil || json.Unmarshal(after, &selected) != nil ||
+		!previous.valid() || !h.valid() || h != selected {
+		return false
+	}
+	// Changing AS cannot pay for different code, reduce locked pages,
+	// or reduce the file-backed charge above the address-space limit.
+	return h.ELF == previous.ELF && h.Locked == previous.Locked && h.Address < previous.Address &&
+		h.Reserve-h.Address == previous.Reserve-previous.Address
 }
 
 var compactReceiptHex = regexp.MustCompile("^[0-9a-f]{64}$")
@@ -73,7 +109,7 @@ func (p computePilot) compactProjection(base, trial dsgaProjectPolicy) bool {
 	if _, err := validateDSGAProjectPolicy(p.Namespace, trial); err != nil {
 		return false
 	}
-	if !projectFixedPilot(base, trial, m) || !m.matchesTemplates(v) || !compactTemplateDelta(b.VM, v) {
+	if !projectFixedPilot(base, trial, m) || !m.matchesTemplates(v) || !m.compactTemplateDelta(b.VM, v) {
 		return false
 	}
 	_, err := p.pilotFrozen(trial)
@@ -83,7 +119,7 @@ func (p computePilot) compactProjection(base, trial dsgaProjectPolicy) bool {
 // Preserve every policy field outside the approved birth projection. In
 // particular, a material change cannot also replace the helper path, change
 // the system filesystem profile, or relax the kernel controls.
-func compactTemplateDelta(base, trial dsgaVMProfile) bool {
+func (m *compactPilotMaterial) compactTemplateDelta(base, trial dsgaVMProfile) bool {
 	before, first, err := base.GenericGuest.templates()
 	if err != nil || first != 1 {
 		return false
@@ -122,6 +158,12 @@ func compactTemplateDelta(base, trial dsgaVMProfile) bool {
 			fields = "physical_profile_id private_memory_max_bytes initial_arrays_memory_max_bytes private_pids_max_tasks"
 		case "dsga-native-birth.json":
 			fields = "build_manifest_sha256 max_buffers startup_buffers"
+			if m.ArrayHelper != nil {
+				if !m.ArrayHelper.matches(b.Policy, after[i].Policy) {
+					return false
+				}
+				fields += " array_helper_address_space_max_bytes array_helper_reserve_bytes"
+			}
 		default:
 			return false
 		}
@@ -186,12 +228,21 @@ func (m *compactPilotMaterial) matchesTemplates(v dsgaVMProfile) bool {
 				return false
 			}
 		case "dsga-normal-split.json":
-			// Check the subtraction only after bounding the private role.
+			// Reject an impossible kernelcore target before submitting a project.
+			// Actual present pages and Outside accounting still belong to the Guest.
 			limit := v.ResourceLimits.MemoryMaxBytes
 			if policy.Physical != k.ProfileID || policy.Private == 0 || policy.Arrays == 0 ||
 				policy.Private%(64<<10) != 0 || policy.Arrays%(64<<10) != 0 ||
 				policy.Private > limit || policy.Arrays > limit-policy.Private ||
 				policy.Tasks == 0 || policy.Tasks >= v.ResourceLimits.PidsMaxTasks {
+				return false
+			}
+			remaining := limit - policy.Private - policy.Arrays
+			const counterGap = 4 * 128 * 4096 // resourceguard.compactGuardBudget
+			if remaining < counterGap || v.CompactBoot.KernelCoreKiB > (remaining-counterGap)/1024 {
+				return false
+			}
+			if m.ArrayHelper != nil && m.ArrayHelper.Reserve >= policy.Arrays {
 				return false
 			}
 		case "dsga-native-birth.json":
