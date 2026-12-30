@@ -360,8 +360,7 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 	}
 	if errors.As(stepErr, &waitErr) {
 		code = "compute_not_ready"
-		message = "NeonVM did not become Running; inspect VM, Pod and scheduler events before retrying"
-		s.logger.Warn("compute readiness failed", "operation_id", id, "vm_phase", waitErr.phase, "runner_reason", waitErr.runnerReason)
+		s.logger.Warn("compute readiness failed", "operation_id", id, "vm_phase", startupPhase(waitErr.phase), "runner_reason", waitErr.runnerReason, "deadline", errors.Is(waitErr, context.DeadlineExceeded))
 	}
 	if runCtx.Err() != nil && ctx.Err() == nil {
 		state, retryable = "failed", true
@@ -378,6 +377,7 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 	if errors.Is(stepErr, errFunctionGuestBootstrapUnavailable) {
 		state, code, message, retryable = "failed", "function_guest_bootstrap_unavailable", "Original Function guest failed to become ready within 150 seconds of Running; inspect its fixed boot-stage log, then explicitly stop the original instance before resuming retained source", false
 	}
+	message, startupFailed := startupFailureMessage(stepErr, message)
 	// Commit the result and any failure cleanup under the same locked lease.
 	// A stale worker must not change resource state after a successor has claimed
 	// the operation. The service context is used because runCtx may have timed out.
@@ -485,7 +485,16 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 			return err
 		}
 	}
-	return finishTx.Commit(ctx)
+	err = finishTx.Commit(ctx)
+	if startupFailed {
+		// A commit error is ambiguous. Neither outcome implies a VM or quota release.
+		if err != nil {
+			s.logger.Warn("compute failure recording unconfirmed", "operation_id", id)
+		} else {
+			s.logger.Info("compute failure recorded", "operation_id", id, "state", state, "retryable", retryable)
+		}
+	}
+	return err
 }
 
 func (s *server) retryFailed(ctx context.Context, id, project string) error {

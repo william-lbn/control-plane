@@ -17,6 +17,17 @@ import (
 
 const dsgaStartupPollInterval = 2 * time.Second
 
+// 计时只关联到原操作。恢复时每次实际执行独立计时，不从旧步骤推断成功。
+func (s *server) timedComputeStep(ctx context.Context, binding *dsgaCreationBinding, ordinal int, name string, fn func(context.Context) error) error {
+	start := time.Now()
+	err := s.createStep(ctx, binding.operationID, binding.workerID, ordinal, name, fn)
+	if s.logger != nil {
+		s.logger.Info("compute startup step finished", "operation_id", binding.operationID,
+			"ordinal", ordinal, "step", name, "succeeded", err == nil, "duration_ms", time.Since(start).Milliseconds())
+	}
+	return err
+}
+
 // 共同创建链只编排已有领域原语，不自行签发平台资格、调整VM或打开PG准入。
 // 资格与自动策略仍由原Agent/Scheduler负责；它们未就绪时SQL探针不能通过。
 // 每次恢复重新观察原来源，operation_steps不是跳过物理核验的缓存。
@@ -34,7 +45,7 @@ func (s *server) reconcileDSGAProject(ctx context.Context, binding *dsgaCreation
 		return errDSGACreationIdentity
 	}
 	step := func(ordinal int, name string, fn func(context.Context) error) error {
-		return s.createStep(ctx, binding.operationID, binding.workerID, ordinal, name, fn)
+		return s.timedComputeStep(ctx, binding, ordinal, name, fn)
 	}
 	if err := step(0, "create_managed_tenant", binding.prepareTenant); err != nil {
 		return err
@@ -102,7 +113,7 @@ func (b *dsgaCreationBinding) persistStorageBranchReady(ctx context.Context) err
 
 func (s *server) reconcileDSGACompute(ctx context.Context, binding *dsgaCreationBinding, first int) error {
 	step := func(offset int, name string, fn func(context.Context) error) error {
-		return s.createStep(ctx, binding.operationID, binding.workerID, first+offset, name, fn)
+		return s.timedComputeStep(ctx, binding, first+offset, name, fn)
 	}
 	if err := step(0, "prepare_neonvm_dsga", func(ctx context.Context) error {
 		if _, err := binding.prepareVM(ctx); err != nil {
@@ -117,32 +128,50 @@ func (s *server) reconcileDSGACompute(ctx context.Context, binding *dsgaCreation
 	}
 	var initialization dsgaInitializationResponse
 	if err := step(2, "confirm_native_initialization", func(ctx context.Context) (stepErr error) {
+		started := time.Now()
 		stage := "configure_original_compute"
-		defer func() {
-			if stepErr != nil && s.logger != nil {
-				s.logger.Warn("original native initialization blocked", "operation_id", binding.operationID,
-					"stage", stage, "reason", dsgaInitializationFailureReason(stepErr))
+		stageStart := started
+		logStage := func(succeeded bool) {
+			if s.logger != nil {
+				s.logger.Info("compute initialization stage finished", "operation_id", binding.operationID,
+					"stage", stage, "succeeded", succeeded, "duration_ms", time.Since(stageStart).Milliseconds())
 			}
+		}
+		nextStage := func(name string) {
+			logStage(true)
+			stage, stageStart = name, time.Now()
+		}
+		defer func() {
+			if stepErr == nil {
+				return
+			}
+			logStage(false)
+			if s.logger != nil {
+				s.logger.Warn("original native initialization blocked", "operation_id", binding.operationID,
+					"stage", stage, "reason", dsgaInitializationFailureReason(stepErr),
+					"initialization_ms", time.Since(started).Milliseconds())
+			}
+			stepErr = nativeInitializationError{cause: stepErr}
 		}()
 		if err := binding.configureGenericCompute(ctx); err != nil {
 			return err
 		}
 		var err error
-		stage = "observe_original_initialization"
+		nextStage("observe_original_initialization")
 		initialization, err = binding.waitOriginalInitialization(ctx)
 		if err != nil {
 			return err
 		}
-		stage = "persist_original_initialization"
+		nextStage("persist_original_initialization")
 		if err := binding.recordInitialization(ctx, initialization); err != nil {
 			return err
 		}
-		stage = "qualify_and_publish_runtime"
+		nextStage("qualify_and_publish_runtime")
 		if err := binding.provisionDSGARuntime(ctx, initialization); err != nil {
 			return err
 		}
 		originalInstance := initialization.Observed.Instance
-		stage = "observe_initialized_runtime"
+		nextStage("observe_initialized_runtime")
 		initialization, err = binding.waitOriginalInitialization(ctx)
 		if err != nil {
 			return err
@@ -150,23 +179,26 @@ func (s *server) reconcileDSGACompute(ctx context.Context, binding *dsgaCreation
 		if initialization.Observed.Instance != originalInstance {
 			return errDSGACreationIdentity
 		}
-		stage = "persist_initialized_runtime"
+		nextStage("persist_initialized_runtime")
 		if err := binding.recordInitialization(ctx, initialization); err != nil {
 			return err
 		}
 		if binding.action == dsgaResumeAction && binding.intent.EndpointType == "read_write" {
 			boot := initialization.Observed.Instance.PGBootID
-			stage = "revoke_disabled_auth_on_resume"
+			nextStage("revoke_disabled_auth_on_resume")
 			if err := binding.revokeDisabledDSGAAuthOnResume(ctx, boot); err != nil {
 				return err
 			}
-			stage = "revoke_disabled_data_api_on_resume"
+			nextStage("revoke_disabled_data_api_on_resume")
 			if err := binding.revokeDisabledDSGADataAPIOnResume(ctx, boot); err != nil {
 				return err
 			}
-			stage = "revoke_deleted_functions_on_resume"
-			return binding.revokeDeletedDSGAFunctionsOnResume(ctx, boot)
+			nextStage("revoke_deleted_functions_on_resume")
+			if err := binding.revokeDeletedDSGAFunctionsOnResume(ctx, boot); err != nil {
+				return err
+			}
 		}
+		logStage(true)
 		return nil
 	}); err != nil {
 		return err
@@ -339,6 +371,9 @@ func (binding *dsgaCreationBinding) waitOriginalCompute(ctx context.Context) err
 			return dsgaComputeWaitError(err, lastPhase, runnerReason)
 		}
 		lastPhase = string(vm.Status.Phase)
+		// Do not report a previous scheduling or image observation if the
+		// current CPU entitlement read reaches its deadline.
+		runnerReason = ""
 		switch lastPhase {
 		case "Running":
 			if err := observeDSGACPUEntitlement(ctx, current.server.kube, vm); err == nil {
@@ -372,6 +407,11 @@ func (binding *dsgaCreationBinding) observeStartupRunner(ctx context.Context, vm
 	observeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	pod, err := clients.CoreV1().Pods(vm.Namespace).Get(observeCtx, vm.Status.PodName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if reason := persistedStartupFailure(vm, ""); reason != "" {
+			return reason
+		}
+	}
 	if err != nil {
 		return "runner_observation_unavailable"
 	}
@@ -383,6 +423,9 @@ func dsgaStartupRunnerReason(vm *vmv1.VirtualMachine, pod *corev1.Pod) string {
 	if vm.UID == "" || pod.Name != vm.Status.PodName || pod.Namespace != vm.Namespace || pod.UID == "" || ref == nil ||
 		ref.UID != vm.UID || ref.Name != vm.Name || ref.Kind != "VirtualMachine" || ref.APIVersion != vmv1.SchemeGroupVersion.String() {
 		return "runner_identity_unconfirmed"
+	}
+	if reason := persistedStartupFailure(vm, string(pod.UID)); reason != "" {
+		return reason
 	}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse && condition.Reason == "Unschedulable" {

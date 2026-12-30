@@ -347,7 +347,7 @@ type createPayload struct {
 	MaxMem                    int    `json:"max_memory_mib"`
 }
 
-// vmWaitError 的对外文字沿用 VM 阶段。Runner 诊断只使用内部固定枚举。
+// 用户只收到通用提示。阶段、原因和底层错误仅供内部诊断。
 type vmWaitError struct {
 	phase        string
 	runnerReason string
@@ -355,7 +355,7 @@ type vmWaitError struct {
 }
 
 func (e vmWaitError) Error() string {
-	return "NeonVM did not become Running (last phase: " + e.phase + ")"
+	return startupMessage
 }
 func (e vmWaitError) Unwrap() error { return e.cause }
 
