@@ -57,7 +57,7 @@ func TestDSGAMemoryObservationUsesOriginalServicesAndConfirmedHardLimit(t *testi
 		t.Fatal("invalid synthetic Root", err)
 	}
 	mode := "current"
-	initReads, rootReads := 0, 0
+	memoryReads, rootReads := 0, 0
 	key := ed25519.NewKeyFromSeed((*credentials).Data["controlSigningSeed"])
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.RawQuery != "" {
@@ -82,13 +82,22 @@ func TestDSGAMemoryObservationUsesOriginalServicesAndConfirmedHardLimit(t *testi
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		switch r.URL.Path {
-		case "/dsg/v1/initialization":
-			initReads++
-			fact := initial
-			if claims.Scope != "compute_ctl:dsga_initialization" {
-				t.Error("unexpected initialization authority")
+		case "/dsg/v1/memory":
+			memoryReads++
+			fact := dsgapi.MemoryResponse{ProtocolVersion: initial.ProtocolVersion, Observed: initial.Observed}
+			if claims.Scope != "compute_ctl:dsga" || claims.IssuerEpoch != epoch || r.Header.Get("Cache-Control") != "no-store" {
+				t.Error("unexpected runtime observer authority or caching")
 			}
-			if initReads == 2 && mode == "pg-changed" {
+			if mode == "owner-changed" {
+				fact.Observed.IssuerFloorEpoch++
+			}
+			if memoryReads == 2 && mode == "admission-changed" {
+				fact.Observed.AdmissionOpen = !fact.Observed.AdmissionOpen
+			}
+			if mode == "new-boot" {
+				fact.Observed.Instance.PGBootID++
+			}
+			if memoryReads == 2 && mode == "pg-changed" {
 				fact.Observed.CapacityGeneration++
 			}
 			_ = json.NewEncoder(w).Encode(fact)
@@ -130,17 +139,17 @@ func TestDSGAMemoryObservationUsesOriginalServicesAndConfirmedHardLimit(t *testi
 		}
 		return new(net.Dialer).DialContext(ctx, network, native.Listener.Addr().String())
 	}
-	for _, scenario := range []string{"current", "unknown", "drift", "old-owner", "cache", "media", "pg-changed", "vm-changed"} {
+	for _, scenario := range []string{"current", "unknown", "drift", "old-owner", "cache", "media", "pg-changed", "vm-changed", "admission-changed", "owner-changed", "new-boot"} {
 		t.Run(scenario, func(t *testing.T) {
 			mode = scenario
-			initReads, rootReads = 0, 0
+			memoryReads, rootReads = 0, 0
 			f.mu.Lock()
 			f.vm = vm.DeepCopy()
 			f.mu.Unlock()
 			actual, err := b.server.observeDSGAEndpointMemoryWithHTTP(ctx, endpoint, vm, selected, client)
 			if scenario == "current" {
-				if err != nil || actual.WorkMemoryMaxBytes != limits.MemoryMaxBytes || actual.WorkMemoryMaxBytes == root.Actual.MemoryCurrentBytes || actual.VMMemoryBytes != 8<<30 || actual.SharedBufferBytes != dsgapi.Uint64(initial.Observed.LowBuffers)*8192 || initReads != 2 || rootReads != 1 {
-					t.Fatalf("not a coherent actual read: %#v %v reads=%d/%d", actual, err, initReads, rootReads)
+				if err != nil || actual.WorkMemoryMaxBytes != limits.MemoryMaxBytes || actual.WorkMemoryMaxBytes == root.Actual.MemoryCurrentBytes || actual.VMMemoryBytes != 8<<30 || actual.SharedBufferBytes != dsgapi.Uint64(initial.Observed.LowBuffers)*8192 || memoryReads != 2 || rootReads != 1 {
+					t.Fatalf("not a coherent actual read: %#v %v reads=%d/%d", actual, err, memoryReads, rootReads)
 				}
 			} else if err == nil {
 				t.Fatal("unconfirmed state became current")

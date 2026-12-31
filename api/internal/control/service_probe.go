@@ -195,7 +195,10 @@ func (s *server) sampledAdmissionOpen(ctx context.Context, clients kubernetes.In
 	}
 	client := newDSGAProxy(nil).observer
 	defer client.CloseIdleConnections()
-	fact, err := observeManagedSQLNative(ctx, client, in, source)
-	return err == nil && fact.validate(e.Payload, e.Plan, uid) == nil &&
-		fact.Observed.Instance == selected.Instance && fact.Observed.AdmissionOpen
+	observer, err := newDSGARuntimeObserver(client, source, e, selected)
+	if err != nil {
+		return false
+	}
+	fact, err := observer.memory(ctx)
+	return err == nil && fact.AdmissionOpen
 }

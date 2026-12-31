@@ -75,51 +75,30 @@ func (s *server) observeDSGAEndpointMemoryWithHTTP(ctx context.Context, e *dsgaE
 	if err != nil {
 		return empty, err
 	}
-	before, err := observeManagedSQLNative(ctx, client, in, source)
-	if err != nil || before.validate(e.Payload, e.Plan, e.VMUID) != nil || before.Observed.Instance != selected.Instance {
-		return empty, errDSGACreationIdentity
-	}
-	log, err := journal.Inspect(source.vm, e.binding())
+	observer, err := newDSGARuntimeObserver(client, source, e, selected)
 	if err != nil {
 		return empty, err
 	}
-	epoch := log.State().Owner.Epoch
-	if epoch == 0 || before.Observed.IssuerFloorEpoch != epoch {
-		return empty, errDSGACreationIdentity
-	}
-	key := ed25519.NewKeyFromSeed(credentials.Data["controlSigningSeed"])
-	now := time.Now()
-	header, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": computeKeyID(key)})
-	claims, _ := json.Marshal(dsgaProxyClaims{Audience: "neon-dsga", Scope: "compute_ctl:dsga", ComputeID: name, VMUID: e.VMUID, ComputeInstanceID: e.Plan.ComputeInstanceID, IssuerEpoch: epoch, NotBefore: uint64(now.Add(-time.Second).Unix()), Expires: uint64(now.Add(time.Minute).Unix())})
-	signing := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
-	token := signing + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(signing)))
-	// 路径/方法固定于只读入口，私有令牌不进入公开响应、日志或持久状态。
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(source.management.Spec.ClusterIP, "3080")+"/dsg/v1/resource/state", nil)
+	epoch := observer.epoch
+	before, err := observer.memory(ctx)
 	if err != nil {
 		return empty, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(req)
+	raw, err := observer.read(ctx, dsgaResourcePath)
 	if err != nil {
 		return empty, err
 	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	var root resourceguard.View
-	if err != nil || response.StatusCode != 200 || response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Content-Encoding") != "" ||
-		mediaErr != nil || media != "application/json" || len(response.Header.Values("Content-Type")) != 1 || len(raw) > 1<<20 || dsgapi.ValidateObservationJSON(raw, 1<<20, 65536) != nil || json.Unmarshal(raw, &root) != nil || root.Validate() != nil || root.Identity.VMUID != e.VMUID || root.Identity.ComputeInstanceID != e.Plan.ComputeInstanceID || root.IssuerFloorEpoch != epoch {
+	if dsgapi.ValidateObservationJSON(raw, 1<<20, 65536) != nil || json.Unmarshal(raw, &root) != nil || root.Validate() != nil || root.Identity.VMUID != e.VMUID || root.Identity.ComputeInstanceID != e.Plan.ComputeInstanceID || root.IssuerFloorEpoch != epoch {
 		return empty, errDSGACreationIdentity
 	}
 	limits, err := root.ConfirmedLimits()
 	if err != nil {
 		return empty, err
 	}
-	after, err := observeManagedSQLNative(ctx, client, in, source)
-	if err != nil || after.Observed.Instance != before.Observed.Instance || after.Observed.CapacityGeneration != before.Observed.CapacityGeneration ||
-		after.Observed.LowBuffers != before.Observed.LowBuffers || after.Observed.HighBuffers != before.Observed.HighBuffers || after.Observed.IssuerFloorEpoch != epoch {
+	after, err := observer.memory(ctx)
+	if err != nil || after.Instance != before.Instance || after.CapacityGeneration != before.CapacityGeneration ||
+		after.LowBuffers != before.LowBuffers || after.HighBuffers != before.HighBuffers || after.AdmissionOpen != before.AdmissionOpen {
 		return empty, errDSGACreationIdentity
 	}
 	latest, err := vms.NeonvmV1().VirtualMachines(e.Plan.Namespace).Get(ctx, name, metav1.GetOptions{})
@@ -135,8 +114,108 @@ func (s *server) observeDSGAEndpointMemoryWithHTTP(ctx context.Context, e *dsgaE
 		return empty, errDSGACreationIdentity
 	}
 	memory, exact := latest.Status.MemorySize.AsInt64()
-	if !exact || memory <= 0 || after.Observed.LowBuffers != after.Observed.HighBuffers {
+	if !exact || memory <= 0 || after.LowBuffers != after.HighBuffers {
 		return empty, errDSGACreationIdentity
 	}
-	return dsgaMemoryActual{time.Now().UTC(), dsgapi.Uint64(memory), dsgapi.Uint64(after.Observed.LowBuffers) * 8192, limits.MemoryMaxBytes, after.Observed.CapacityGeneration, after.Observed.AdmissionOpen}, nil
+	return dsgaMemoryActual{time.Now().UTC(), dsgapi.Uint64(memory), dsgapi.Uint64(after.LowBuffers) * 8192, limits.MemoryMaxBytes, after.CapacityGeneration, after.AdmissionOpen}, nil
+}
+
+// The initialization receipt checks role credentials and active HBA policy
+// with fresh backend sessions. It is required for creation and publication,
+// but using it to monitor idleness changes pg_stat_database.sessions.
+// For an already bound instance, use Compute's existing management observer.
+type dsgaRuntimeObserver struct {
+	client   *http.Client
+	source   managedSQLRouteSource
+	instance dsgapi.Instance
+	epoch    dsgapi.Uint64
+}
+
+func newDSGARuntimeObserver(client *http.Client, source managedSQLRouteSource, e *dsgaEndpointRuntime, selected runtimeselection.Selection) (dsgaRuntimeObserver, error) {
+	var empty dsgaRuntimeObserver
+	if client == nil || e == nil || source.vm == nil || source.management == nil || source.credentials == nil {
+		return empty, errDSGACreationIdentity
+	}
+	startup, err := e.Plan.nativeBootstrap(e.Payload, e.VMUID)
+	if err != nil || source.startup != startup || source.cfg.Spec.OperationUUID != e.Plan.OperationUUID ||
+		source.snapshot.reference() != e.Plan.Credentials || selected.Instance.VMUID != startup.VMUID ||
+		selected.Instance.ComputeInstanceID != startup.ComputeInstanceID || selected.Instance.Validate() != nil {
+		return empty, errDSGACreationIdentity
+	}
+	log, err := journal.Inspect(source.vm, e.binding())
+	if err != nil || log.State().Owner.Epoch == 0 {
+		return empty, errDSGACreationIdentity
+	}
+	return dsgaRuntimeObserver{client: client, source: source, instance: selected.Instance, epoch: log.State().Owner.Epoch}, nil
+}
+
+const (
+	dsgaMemoryPath   = "/dsg/v1/memory"
+	dsgaResourcePath = "/dsg/v1/resource/state"
+)
+
+func (o dsgaRuntimeObserver) read(ctx context.Context, path string) ([]byte, error) {
+	if path != dsgaMemoryPath && path != dsgaResourcePath {
+		return nil, errDSGACreationIdentity
+	}
+	seed := o.source.credentials.Data["controlSigningSeed"]
+	if len(seed) != ed25519.SeedSize || o.epoch == 0 {
+		return nil, errDSGACreationIdentity
+	}
+	key := ed25519.NewKeyFromSeed(seed)
+	now := time.Now()
+	header, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": computeKeyID(key)})
+	claims, _ := json.Marshal(dsgaProxyClaims{Audience: "neon-dsga", Scope: "compute_ctl:dsga", ComputeID: o.source.vm.Name,
+		VMUID: o.instance.VMUID, ComputeInstanceID: o.instance.ComputeInstanceID, IssuerEpoch: o.epoch,
+		NotBefore: uint64(now.Add(-time.Second).Unix()), Expires: uint64(now.Add(time.Minute).Unix())})
+	signing := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	token := signing + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(signing)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(o.source.management.Spec.ClusterIP, "3080")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("Cache-Control", "no-store")
+	response, err := o.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || len(response.Header.Values("Cache-Control")) != 1 ||
+		response.Header.Get("Cache-Control") != "no-store" || len(response.Header.Values("Content-Encoding")) != 0 ||
+		mediaErr != nil || media != "application/json" || len(response.Header.Values("Content-Type")) != 1 {
+		return nil, errDSGACreationIdentity
+	}
+	limit := int64(1 << 20)
+	if path == dsgaMemoryPath {
+		limit = 64 << 10
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || int64(len(raw)) > limit {
+		return nil, errDSGACreationIdentity
+	}
+	return raw, nil
+}
+
+func (o dsgaRuntimeObserver) memory(ctx context.Context) (dsgapi.Snapshot, error) {
+	raw, err := o.read(ctx, dsgaMemoryPath)
+	if err != nil {
+		return dsgapi.Snapshot{}, err
+	}
+	return o.decodeMemory(raw)
+}
+
+func (o dsgaRuntimeObserver) decodeMemory(raw []byte) (dsgapi.Snapshot, error) {
+	var fact dsgapi.MemoryResponse
+	// MemoryResponse implements the strict SDK decoder on its own alias.
+	if json.Unmarshal(raw, &fact) != nil || fact.ValidateFor(o.instance) != nil ||
+		o.epoch == 0 || fact.Observed.IssuerFloorEpoch != o.epoch ||
+		uint64(fact.Observed.MaximumBuffers)*8192 != o.source.startup.MaximumBufferBytes ||
+		uint64(fact.Observed.LowBuffers)*8192 < o.source.startup.BootstrapBufferBytes {
+		return dsgapi.Snapshot{}, errDSGACreationIdentity
+	}
+	return fact.Observed, nil
 }
