@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -168,11 +167,11 @@ func (b *dsgaCreationBinding) issueDSGACacheQualification(ctx context.Context, c
 		if err := b.ensureDSGACollectorConfig(ctx, clients, config, "cache_collector_config"); err != nil {
 			return selected, err
 		}
-		actual, err := b.ensureDSGACacheQualificationJob(ctx, clients, job)
+		actual, matched, err := b.ensureDSGACacheQualificationJob(ctx, clients, job)
 		if err != nil {
 			return selected, err
 		}
-		result, err = waitDSGAQualification(ctx, clients, actual, job)
+		result, err = waitDSGAQualification(ctx, clients, actual, matched)
 		if err != nil {
 			var failure *qualificationFailureError
 			if errors.As(err, &failure) {
@@ -225,15 +224,11 @@ func sameDSGACacheBirth(vm *vmv1.VirtualMachine, selected runtimeselection.Selec
 	return nil
 }
 
-func (b *dsgaCreationBinding) ensureDSGACacheQualificationJob(ctx context.Context, clients kubernetes.Interface, wanted *batch.Job) (*batch.Job, error) {
+func (b *dsgaCreationBinding) ensureDSGACacheQualificationJob(ctx context.Context, clients kubernetes.Interface, wanted *batch.Job) (*batch.Job, *batch.Job, error) {
 	const kind = "cache_qualification_job"
 	prior, err := b.supplyFact(ctx, kind, nil)
 	if err != nil {
-		return nil, err
-	}
-	var stored dsgaSupplyObject
-	if prior != nil && dsgapi.UnmarshalObject(prior, &stored) != nil {
-		return nil, errDSGACreationIdentity
+		return nil, nil, err
 	}
 	actual, err := clients.BatchV1().Jobs(wanted.Namespace).Get(ctx, wanted.Name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) && prior == nil {
@@ -242,15 +237,12 @@ func (b *dsgaCreationBinding) ensureDSGACacheQualificationJob(ctx context.Contex
 			Body(wanted).MaxRetries(0).Do(ctx).Into(actual)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !sameDSGAQualificationJob(actual, wanted) || prior != nil && stored.UID != string(actual.UID) {
-		return nil, errDSGACreationIdentity
-	}
-	spec, err := json.Marshal(wanted.Spec.Template.Spec)
+	matched, ref, err := bindDSGAQualificationJob(actual, wanted, prior)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	_, err = b.supplyFact(ctx, kind, dsgaSupplyObject{actual.Name, string(actual.UID), managedSQLDigest(spec)})
-	return actual, err
+	_, err = b.supplyFact(ctx, kind, ref)
+	return actual, matched, err
 }

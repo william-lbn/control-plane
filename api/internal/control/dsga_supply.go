@@ -72,8 +72,8 @@ type dsgaSupplyObject struct {
 
 // Job无shell、无宿主PID/特权，不拿业务凭据；只连接同节点原Agent只读UDS。
 // backoff=0 + Never防止不确定签发被自动重放。新Job名绑定原VM UID与PG boot。
-// 运行时限从同节点 kubelet 接收 Pod 后开始计时。等待 Host 容量时，Worker
-// 的有界等待可重试并沿用原 Job 与 Pod。
+// The Job clock includes time waiting for placement. The kubelet clock only
+// starts on the chosen node. Both survive a lost Worker or a lost create reply.
 func dsgaQualificationJob(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, nodeUID string, boot dsgapi.Uint64) (*core.ConfigMap, *batch.Job, error) {
 	s := plan.VM.supply()
 	if s == nil || s.validate() != nil || vm == nil || vm.UID == "" || vm.Status.Node == "" || boot == 0 {
@@ -108,6 +108,7 @@ func dsgaQualificationWorkload(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, n
 	yes, no, zero := true, false, int32(0)
 	root := int64(0)
 	deadline := int64(dsgaQualifierPodDeadlineSeconds)
+	jobDeadline := deadline
 	mode := int32(0400)
 	directory := core.HostPathDirectory
 	labels := map[string]string{dsgaSupplyVMLabel: string(vm.UID)}
@@ -121,12 +122,12 @@ func dsgaQualificationWorkload(vm *vmv1.VirtualMachine, plan dsgaCreationPlan, n
 		Volumes: []core.Volume{{Name: "config", VolumeSource: core.VolumeSource{ConfigMap: &core.ConfigMapVolumeSource{LocalObjectReference: core.LocalObjectReference{Name: name}, DefaultMode: &mode}}},
 			{Name: "output", VolumeSource: core.VolumeSource{EmptyDir: &core.EmptyDirVolumeSource{SizeLimit: resource.NewQuantity(32<<20, resource.BinarySI)}}},
 			{Name: "root-read", VolumeSource: core.VolumeSource{HostPath: &core.HostPathVolumeSource{Path: s.ResourceReadHostDirectory, Type: &directory}}}}}
-	job := &batch.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.PlatformNamespace, Labels: labels}, Spec: batch.JobSpec{BackoffLimit: &zero, Template: core.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod}}}
+	job := &batch.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.PlatformNamespace, Labels: labels}, Spec: batch.JobSpec{ActiveDeadlineSeconds: &jobDeadline, BackoffLimit: &zero, Template: core.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod}}}
 	return cm, job, nil
 }
 
 func sameDSGAQualificationJob(got, wanted *batch.Job) bool {
-	if got == nil || wanted == nil || got.UID == "" || got.ResourceVersion == "" || got.DeletionTimestamp != nil || got.Name != wanted.Name || got.Namespace != wanted.Namespace || got.Labels[dsgaSupplyVMLabel] != wanted.Labels[dsgaSupplyVMLabel] ||
+	if got == nil || wanted == nil || got.UID == "" || got.ResourceVersion == "" || got.DeletionTimestamp != nil || (got.Spec.Suspend != nil && *got.Spec.Suspend) || got.Name != wanted.Name || got.Namespace != wanted.Namespace || got.Labels[dsgaSupplyVMLabel] != wanted.Labels[dsgaSupplyVMLabel] ||
 		!reflect.DeepEqual(got.Spec.BackoffLimit, wanted.Spec.BackoffLimit) || !reflect.DeepEqual(got.Spec.ActiveDeadlineSeconds, wanted.Spec.ActiveDeadlineSeconds) {
 		return false
 	}
@@ -144,6 +145,42 @@ func sameDSGAQualificationJob(got, wanted *batch.Job) bool {
 		return false
 	}
 	return reflect.DeepEqual(a.Volumes, b.Volumes)
+}
+
+// Freeze the Job deadline together with the template for new executions.
+// Earlier single-clock receipts used just the canonical Pod spec. Accept
+// those only for the recorded UID and digest, never as a new execution.
+func bindDSGAQualificationJob(got, wanted *batch.Job, prior []byte) (*batch.Job, dsgaSupplyObject, error) {
+	var zero dsgaSupplyObject
+	if wanted == nil || wanted.Spec.ActiveDeadlineSeconds == nil || wanted.Spec.Template.Spec.ActiveDeadlineSeconds == nil {
+		return nil, zero, errDSGACreationIdentity
+	}
+	matched, ok := matchDSGAQualificationJob(got, wanted)
+	if !ok {
+		return nil, zero, errDSGACreationIdentity
+	}
+	spec := matched.Spec
+	var execution any = spec.Template.Spec
+	if spec.ActiveDeadlineSeconds != nil && spec.Template.Spec.ActiveDeadlineSeconds != nil {
+		execution = struct {
+			DeadlineSeconds int64
+			Pod             core.PodSpec
+		}{*spec.ActiveDeadlineSeconds, spec.Template.Spec}
+	} else if prior == nil {
+		return nil, zero, errDSGACreationIdentity
+	}
+	raw, err := json.Marshal(execution)
+	if err != nil {
+		return nil, zero, err
+	}
+	ref := dsgaSupplyObject{got.Name, string(got.UID), managedSQLDigest(raw)}
+	if prior != nil {
+		var frozen dsgaSupplyObject
+		if dsgapi.UnmarshalObject(prior, &frozen) != nil || frozen != ref {
+			return nil, zero, errDSGACreationIdentity
+		}
+	}
+	return matched, ref, nil
 }
 
 func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsgaInitializationResponse) error {

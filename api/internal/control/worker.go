@@ -347,10 +347,10 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 		code, message = prerequisite.code, prerequisite.message
 	}
 	if errors.Is(stepErr, errDSGAQualificationJobFailed) {
-		code, message = "qualification_job_failed", "Inspect the original qualification Job and its Node image before retrying this Operation"
+		code, message = "qualification_job_failed", "Compute setup failed. Contact support with the operation ID."
 	}
 	if errors.Is(stepErr, errDSGAQualificationUnconfirmed) {
-		code, message = "qualification_unconfirmed", "Inspect the original Job, Pod, and qualification claim; a possible prior publication needs reconciliation"
+		code, message = "qualification_unconfirmed", "Compute setup could not be confirmed. Contact support with the operation ID."
 	}
 	if errors.Is(stepErr, errFunctionWriterResume) {
 		code, message = "function_writer_resume_required", "Retry the original Writer resume successfully before retrying the Function Operation"

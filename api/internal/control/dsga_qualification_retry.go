@@ -160,6 +160,14 @@ func matchDSGAQualificationJob(got, wanted *batch.Job) (*batch.Job, bool) {
 	if sameDSGAQualificationJob(got, wanted) {
 		return wanted, true
 	}
+	if got == nil || wanted == nil || wanted.Spec.Template.Spec.ActiveDeadlineSeconds == nil {
+		return nil, false
+	}
+	if got.Spec.ActiveDeadlineSeconds == nil {
+		podOnly := wanted.DeepCopy()
+		podOnly.Spec.ActiveDeadlineSeconds = nil
+		return podOnly, sameDSGAQualificationJob(got, podOnly)
+	}
 	legacy := wanted.DeepCopy()
 	legacy.Spec.ActiveDeadlineSeconds = legacy.Spec.Template.Spec.ActiveDeadlineSeconds
 	legacy.Spec.Template.Spec.ActiveDeadlineSeconds = nil
@@ -176,10 +184,6 @@ func (b *dsgaCreationBinding) selectDSGAQualificationJob(ctx context.Context, cl
 		if err != nil {
 			return nil, nil, err
 		}
-		var original dsgaSupplyObject
-		if rawFact != nil && json.Unmarshal(rawFact, &original) != nil {
-			return nil, nil, errDSGACreationIdentity
-		}
 		actual, err := jobs.Get(ctx, wanted.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) && rawFact == nil {
 			actual = &batch.Job{}
@@ -188,15 +192,11 @@ func (b *dsgaCreationBinding) selectDSGAQualificationJob(ctx context.Context, cl
 		if err != nil {
 			return nil, nil, err
 		}
-		matched, same := matchDSGAQualificationJob(actual, wanted)
-		if !same || (rawFact != nil && original.UID != string(actual.UID)) {
-			return nil, nil, errDSGACreationIdentity
-		}
-		spec, err := json.Marshal(matched.Spec.Template.Spec)
+		matched, ref, err := bindDSGAQualificationJob(actual, wanted, rawFact)
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, err = b.supplyFact(ctx, kind, dsgaSupplyObject{actual.Name, string(actual.UID), managedSQLDigest(spec)}); err != nil {
+		if _, err = b.supplyFact(ctx, kind, ref); err != nil {
 			return nil, nil, err
 		}
 		if !dsgaQualificationJobFailed(actual) {

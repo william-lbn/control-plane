@@ -3,7 +3,6 @@ package control
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"time"
 
 	vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
@@ -69,16 +68,14 @@ func (s *server) verifyDSGAUnopenedBoot(ctx context.Context, clients kubernetes.
 	if err != nil {
 		return err
 	}
-	matched, same := matchDSGAQualificationJob(job, want)
-	if !same || string(job.UID) != jobRef.UID || job.Status.Active != 0 ||
+	if _, _, err := bindDSGAQualificationJob(job, want, originalJob); err != nil {
+		return err
+	}
+	if job.Status.Active != 0 ||
 		job.Status.Succeeded != 0 || job.Status.Failed != 1 ||
 		(job.Status.Terminating != nil && *job.Status.Terminating != 0) ||
 		!isDSGAExpiredQualificationJob(job) {
 		return errDSGAQualificationUnconfirmed
-	}
-	spec, err := json.Marshal(matched.Spec.Template.Spec)
-	if err != nil || managedSQLDigest(spec) != jobRef.SHA256 {
-		return errDSGACreationIdentity
 	}
 	pods, err := clients.CoreV1().Pods(job.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{dsgaSupplyVMLabel: string(vm.UID)}.String(),
