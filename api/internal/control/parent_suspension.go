@@ -10,7 +10,7 @@ import (
 
 // The VM and Postgres Service UIDs are stored in the existing expected-UID
 // maps. Older workers reject these maps for parent deletion and recovery.
-// A retained project keeps its Service for the managed resume protocol.
+// The retained route is pinned to the original Service UID even after VM garbage collection.
 type parentSuspension struct {
 	BranchID    string `json:"branch_id"`
 	OperationID string `json:"suspension_operation_id"`
@@ -120,6 +120,28 @@ func (p deletionPayload) matchesSuspension(ep string, src suspendedEndpointDelet
 
 // A completed suspension already released the VM. A same-name VM now belongs
 // to a different generation. It must never enter the active VM delete loop.
+// A suspended VM owns its PostgreSQL Service. Garbage collection can remove
+// the Service before the project or branch is retired. Its original UID is
+// still mandatory in the suspension proof and in the retained SQL binding.
+// Only call this after checking the original suspension and host settlement.
+func checkSuspendedParentService(src suspendedEndpointDeletionSource, svc map[string]any, err error) error {
+	if src.ServiceUID == "" || src.VMUID == "" || src.Operation == "" || src.Scope.ProjectID == "" || src.Scope.EndpointID == "" {
+		return errDSGACreationIdentity
+	}
+	if err != nil {
+		if svc == nil && kubeStatusIs(err, http.StatusNotFound) {
+			return nil
+		}
+		return err
+	}
+	scope := endpointDeletionPayload{ProjectID: src.Scope.ProjectID, EndpointID: src.Scope.EndpointID}
+	if !failedEndpointServiceOwned(svc, scope) || nested(svc, "metadata", "uid") != src.ServiceUID ||
+		nested(svc, "metadata", "deletionTimestamp") != nil {
+		return errDSGACreationIdentity
+	}
+	return nil
+}
+
 func (s *server) observeParentSuspensions(ctx context.Context, p deletionPayload) (map[string]suspendedEndpointDeletionSource, error) {
 	_, suspended, err := p.parentComputeGroups()
 	if err != nil {
@@ -139,13 +161,9 @@ func (s *server) observeParentSuspensions(ctx context.Context, p deletionPayload
 		if err := s.observeSuspendedEndpointDeletion(ctx, src); err != nil {
 			return nil, err
 		}
-		svc, err := s.kube.request(ctx, http.MethodGet, s.kube.path("service", kubeName(ep)), nil)
-		if err != nil {
+		svc, getErr := s.kube.request(ctx, http.MethodGet, s.kube.path("service", kubeName(ep)), nil)
+		if err := checkSuspendedParentService(src, svc, getErr); err != nil {
 			return nil, err
-		}
-		if !failedEndpointServiceOwned(svc, scope) || nested(svc, "metadata", "uid") != src.ServiceUID ||
-			nested(svc, "metadata", "deletionTimestamp") != nil {
-			return nil, errDSGACreationIdentity
 		}
 		proofs[selector(ep)] = src
 	}
