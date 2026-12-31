@@ -251,6 +251,55 @@ func testDSGASuspensionIntentPinsBootAndHostAcrossWorkerRetry(t *testing.T, init
 			t.Fatal("deletion accepted a different suspension")
 		}
 	})
+	t.Run("retain-parent-suspension-through-recovery", func(t *testing.T) {
+		tx, err := b.server.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		parent := deletionPayload{ProjectID: p.ProjectID, BranchIDs: []string{p.BranchID}}
+		if err := lockParentComputes(ctx, tx, &parent); err != nil {
+			t.Fatal(err)
+		}
+		if parent.Suspensions[p.EndpointID].OperationID != id || parent.ExpectedVMUIDs[p.EndpointID] != original.VMUID ||
+			parent.ExpectedServiceUIDs[p.EndpointID] != original.ServiceUID {
+			t.Fatal("parent lost suspension generation")
+		}
+		// Use a real parent Operation as tombstone owner. Roll back the whole
+		// transaction so the next test can still resume the original endpoint.
+		raw, err := json.Marshal(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := newID("op_")
+		if _, err = tx.Exec(ctx, `INSERT INTO operations(id,project_id,resource_type,resource_id,action,state,actor_id,request_id,payload)
+            VALUES($1,$2,'project',$2,'delete_project','queued','local-admin','parent-delete-test',$3)`, op, p.ProjectID, raw); err != nil {
+			t.Fatal(err)
+		}
+		parent.TombstoneID = op
+		for _, state := range []string{"deleting", "deleted"} {
+			if _, err = tx.Exec(ctx, `UPDATE endpoints SET state=$1,deletion_operation_id=$2,
+                deleted_at=CASE WHEN $1='deleted' THEN now() ELSE NULL END WHERE id=ANY($3::text[])`,
+				state, op, parent.EndpointIDs); err != nil {
+				t.Fatal(err)
+			}
+			src, err := readSuspendedEndpointDeletionSource(ctx, tx, endpointDeletionPayload{
+				ProjectID: p.ProjectID, BranchID: p.BranchID, EndpointID: p.EndpointID, SuspensionOperationID: id})
+			if err != nil || !parent.matchesSuspension(p.EndpointID, src) {
+				t.Fatalf("wrong %s source: %v", state, err)
+			}
+		}
+		if err := restoreParentComputes(ctx, tx, parent); err != nil {
+			t.Fatal(err)
+		}
+		var suspended bool
+		if err = tx.QueryRow(ctx, `SELECT state='suspended' AND deletion_operation_id IS NULL AND deleted_at IS NULL FROM endpoints WHERE id=$1`, p.EndpointID).Scan(&suspended); err != nil || !suspended {
+			t.Fatalf("incorrect recovery: %v", err)
+		}
+		if err := restoreParentComputes(ctx, tx, parent); err == nil {
+			t.Fatal("restored unowned compute")
+		}
+	})
 	t.Run("auth-disable-on-settled-suspension", func(t *testing.T) {
 		testSuspendedDSGAServiceAdmission(t, ctx, b)
 	})

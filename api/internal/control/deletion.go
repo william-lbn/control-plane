@@ -16,14 +16,15 @@ import (
 // IDs are the immutable deletion scope. No credential or VM template is stored
 // in an Operation: recovery uses the retained, namespace-scoped route Secret.
 type deletionPayload struct {
-	ProjectID               string            `json:"project_id"`
-	BranchIDs               []string          `json:"branch_ids"`
-	EndpointIDs             []string          `json:"endpoint_ids"`
-	TombstoneID             string            `json:"tombstone_id,omitempty"`
-	FailedCreateOperationID string            `json:"failed_create_operation_id,omitempty"`
-	ExpirationGeneration    int64             `json:"expiration_generation,omitempty"`
-	ExpectedVMUIDs          map[string]string `json:"expected_vm_uids,omitempty"`
-	ExpectedServiceUIDs     map[string]string `json:"expected_service_uids,omitempty"`
+	ProjectID               string                      `json:"project_id"`
+	BranchIDs               []string                    `json:"branch_ids"`
+	EndpointIDs             []string                    `json:"endpoint_ids"`
+	TombstoneID             string                      `json:"tombstone_id,omitempty"`
+	FailedCreateOperationID string                      `json:"failed_create_operation_id,omitempty"`
+	ExpirationGeneration    int64                       `json:"expiration_generation,omitempty"`
+	ExpectedVMUIDs          map[string]string           `json:"expected_vm_uids,omitempty"`
+	ExpectedServiceUIDs     map[string]string           `json:"expected_service_uids,omitempty"`
+	Suspensions             map[string]parentSuspension `json:"suspensions,omitempty"`
 }
 
 func lifecycleReadAllowed(r *http.Request) bool {
@@ -324,20 +325,16 @@ func (s *server) admitDeletion(w http.ResponseWriter, r *http.Request, recoverin
 			fail(w, r, 409, "service_retirement_driver_required", "Every enabled branch service must have a verified retirement driver")
 			return
 		}
-		var invalidCompute bool
-		err = tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM endpoints WHERE project_id=$1 AND branch_id=ANY($2::text[]) AND deleted_at IS NULL AND (state<>'active' OR workload_kind<>'neonvm'))`, project, p.BranchIDs).Scan(&invalidCompute)
-		if err != nil || invalidCompute {
-			fail(w, r, 409, "compute_not_ready", "All Computes must be managed and ready before deletion")
-			return
-		}
-		rows, e := tx.Query(r.Context(), `SELECT id FROM endpoints WHERE project_id=$1 AND branch_id=ANY($2::text[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE`, project, p.BranchIDs)
-		if e != nil {
-			fail(w, r, 503, "metadata_unavailable", "Could not lock Computes")
-			return
-		}
-		p.EndpointIDs, e = pgx.CollectRows(rows, pgx.RowTo[string])
-		if e != nil {
-			fail(w, r, 503, "metadata_unavailable", "Could not read Computes")
+		err = lockParentComputes(r.Context(), tx, &p)
+		if err != nil {
+			switch {
+			case errors.Is(err, errParentComputeNotReady):
+				fail(w, r, 409, "compute_not_ready", "All Computes must be managed and active or safely suspended before deletion")
+			case isNoRows(err), errors.Is(err, errDSGACreationIdentity):
+				fail(w, r, 409, "suspension_not_settled", "Wait for Compute suspension and any failed resume to be settled")
+			default:
+				fail(w, r, 503, "metadata_unavailable", "Could not verify Computes")
+			}
 			return
 		}
 	}
@@ -400,11 +397,24 @@ func (k *kubeClient) setDeletionRoutesAllowUnpublished(ctx context.Context, p de
 }
 
 func (k *kubeClient) setDeletionRoutesWithProof(ctx context.Context, p deletionPayload, operationID string, recovering bool, unpublished map[string]bool, verify func(map[string]any, string) error) error {
+	return k.setDeletionRoutesBound(ctx, p, operationID, recovering, unpublished, verify, nil)
+}
+
+func (k *kubeClient) setDeletionRoutesBound(ctx context.Context, p deletionPayload, operationID string, recovering bool, unpublished map[string]bool, verify func(map[string]any, string) error, proofs map[string]suspendedEndpointDeletionSource) error {
+	if len(proofs) != len(p.Suspensions) {
+		return errDSGACreationIdentity
+	}
 	if recovering && len(unpublished) != 0 {
 		return errors.New("recovery cannot omit retained routes")
 	}
 	wanted := map[string]bool{}
 	for _, id := range p.EndpointIDs {
+		if _, pinned := p.Suspensions[id]; pinned {
+			proof, ok := proofs[selector(id)]
+			if !ok || unpublished[selector(id)] || !p.matchesSuspension(id, proof) {
+				return errDSGACreationIdentity
+			}
+		}
 		wanted[selector(id)] = true
 	}
 	if len(wanted) == 0 {
@@ -448,6 +458,11 @@ func (k *kubeClient) setDeletionRoutesWithProof(ctx context.Context, p deletionP
 			prior := stringVal(route["deletion_operation_id"])
 			if prior != "" && prior != expected {
 				return errors.New("deletion route generation changed")
+			}
+			if proof, ok := proofs[key]; ok {
+				if err := proof.verifyRoute(route, expected); err != nil {
+					return err
+				}
 			}
 			if verify != nil {
 				if err := verify(route, operationID); err != nil {
@@ -581,6 +596,9 @@ func (s *server) reconcileDeletion(ctx context.Context, id, worker, action strin
 	if json.Unmarshal(raw, &durable) != nil || s.createRequestHash("delete-scope", durable) != s.createRequestHash("delete-scope", p) {
 		return errors.New("deletion scope mismatch")
 	}
+	if len(p.Suspensions) != 0 && action != "delete_project" && action != "delete_branch" && action != "recover_project" {
+		return errDSGACreationIdentity
+	}
 	if action == "cleanup_failed_project" || action == "cleanup_failed_branch" {
 		return s.reconcileFailedParentCleanup(ctx, id, worker, action, p)
 	}
@@ -590,12 +608,13 @@ func (s *server) reconcileDeletion(ctx context.Context, id, worker, action strin
 	if action == "expire_branch" {
 		return s.reconcileBranchExpiration(ctx, id, worker, p)
 	}
-	if p.ExpirationGeneration != 0 || len(p.ExpectedVMUIDs) != 0 || len(p.ExpectedServiceUIDs) != 0 {
-		return errors.New("expiration scope requires its dedicated action")
+	active, _, err := p.parentComputeGroups()
+	if err != nil {
+		return err
 	}
 	recovering := action == "recover_project"
 	steps := []func(context.Context) error{
-		func(ctx context.Context) error { return s.kube.setDeletionRoutes(ctx, p, id, false) },
+		func(ctx context.Context) error { return s.setParentRoutes(ctx, p, id, false) },
 		func(ctx context.Context) error {
 			items, err := s.many(ctx, `SELECT branch_id,endpoint_id FROM data_api_instances WHERE project_id=$1 AND branch_id=ANY($2::text[])`, p.ProjectID, p.BranchIDs)
 			if err != nil {
@@ -617,14 +636,17 @@ func (s *server) reconcileDeletion(ctx context.Context, id, worker, action strin
 			}
 			return nil
 		},
-		func(ctx context.Context) error { return s.retireDeletedCompute(ctx, p) },
+		func(ctx context.Context) error {
+			scope := deletionPayload{ProjectID: p.ProjectID, BranchIDs: p.BranchIDs, EndpointIDs: active}
+			return s.retireDeletedCompute(ctx, scope)
+		},
 		func(ctx context.Context) error { return s.commitDeletion(ctx, id, worker, action, p) },
 	}
 	if recovering {
 		steps = []func(context.Context) error{
 			func(ctx context.Context) error { return s.verifyRetainedProjectTimelines(ctx, p) },
 			func(ctx context.Context) error { return s.commitDeletion(ctx, id, worker, action, p) },
-			func(ctx context.Context) error { return s.kube.setDeletionRoutes(ctx, p, id, true) },
+			func(ctx context.Context) error { return s.setParentRoutes(ctx, p, id, true) },
 		}
 	}
 	for i, fn := range steps {
@@ -662,6 +684,13 @@ func (s *server) reconcileDeletion(ctx context.Context, id, worker, action strin
 }
 
 func (s *server) commitDeletion(ctx context.Context, id, worker, action string, p deletionPayload) error {
+	// Verify even when retry resumes directly at the metadata commit step.
+	// Do not hold a SQL transaction during Kubernetes observations.
+	if len(p.Suspensions) > 0 {
+		if _, err := s.observeParentSuspensions(ctx, p); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -708,7 +737,7 @@ func (s *server) commitDeletion(ctx context.Context, id, worker, action string, 
 		if _, err = tx.Exec(ctx, `UPDATE branches SET state='ready',deleted_at=NULL,deletion_operation_id=NULL,version=version+1 WHERE id=ANY($1::text[]) AND deletion_operation_id=$2`, p.BranchIDs, p.TombstoneID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE endpoints SET state='active',deleted_at=NULL,deletion_operation_id=NULL,version=version+1,updated_at=now() WHERE id=ANY($1::text[]) AND deletion_operation_id=$2`, p.EndpointIDs, p.TombstoneID); err != nil {
+		if err = restoreParentComputes(ctx, tx, p); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE resource_tombstones SET restored_at=now(),restored_by_operation_id=$2 WHERE operation_id=$1 AND restored_at IS NULL`, p.TombstoneID, id); err != nil {

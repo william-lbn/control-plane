@@ -51,4 +51,27 @@ func TestSuspendedEndpointDeletionRouteCAS(t *testing.T) {
 	expect(t, "delete-test", proof, true, 1)
 	expect(t, "another-operation", proof, false, 1)
 	expect(t, "delete-test", proof, true, 2)
+
+	proof.Operation = "suspension"
+	if err := p.rememberSuspension(parentCompute{scope.EndpointID, scope.BranchID, "suspended", "neonvm"}, proof); err != nil {
+		t.Fatal(err)
+	}
+	p.TombstoneID = "delete-test"
+	key := selector(scope.EndpointID)
+	pins := map[string]suspendedEndpointDeletionSource{key: proof}
+	if err := f.k.setDeletionRoutes(context.Background(), p, "recover", true); err == nil {
+		t.Fatal("accepted unproven recovery")
+	}
+	replacement := proof
+	replacement.Incarnation = "different"
+	pins[key] = replacement
+	if err := f.k.setDeletionRoutesBound(context.Background(), p, "recover", true, nil, nil, pins); err == nil {
+		t.Fatal("accepted different route identity")
+	}
+	pins[key] = proof
+	for i := 0; i < 2; i++ {
+		if err := f.k.setDeletionRoutesBound(context.Background(), p, "recover", true, nil, nil, pins); err != nil {
+			t.Fatalf("recover retained route: %v", err)
+		}
+	}
 }
