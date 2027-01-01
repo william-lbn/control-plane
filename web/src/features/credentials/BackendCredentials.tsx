@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, projectPath, type Branch } from '../../api';
+import { credentialFields, includesInference, subscription } from './credentialScope';
 import { newRequestKey } from '../../shared/requestKey';
 import { Empty, PageHeading, fmt } from '../../shared/ui';
 
@@ -90,16 +91,10 @@ export function BackendCredentials({
     try {
       const body = {
         name: credential?.name || name,
-        scopes:
-          credential?.scopes ||
-          (capability === 'combined' ? ['ai_gateway:invoke', 'storage:write'] : [capability]),
+        ...(credential
+          ? { scopes: credential.scopes, allowed_models: credential.allowed_models }
+          : credentialFields(capability, models)),
         branch_scope: credential?.branch_scope || scope,
-        allowed_models:
-          credential?.allowed_models ||
-          (capability.startsWith('storage:') ? '' : models)
-            .split(',')
-            .map((m) => m.trim())
-            .filter(Boolean),
         expires_at: new Date(Date.now() + days * 86400000).toISOString(),
       };
       const reply = await api<Reply>(
@@ -200,8 +195,7 @@ export function BackendCredentials({
         )}
       </div>
       <div className="subtle-note">
-        当前支持 ai_gateway:invoke 的凭据管理和真实授权检查。可用模型和 Playground 见 AI Gateway
-        页面；创建凭据本身不会部署模型服务。Token 到期会强制失效。
+        按用途分别创建 AI、对象存储或实时订阅凭据。请将凭据保存在服务端，到期后凭据会自动失效。
       </div>
       {oneTime && (
         <section
@@ -280,11 +274,15 @@ export function BackendCredentials({
                 <select
                   aria-label="凭据能力"
                   value={capability}
-                  onChange={(e) => setCapability(e.target.value)}
+                  onChange={(e) => {
+                    setCapability(e.target.value);
+                    if (e.target.value === subscription) setScope('self');
+                  }}
                 >
                   <option value="ai_gateway:invoke">AI 推理</option>
                   <option value="storage:read">S3 只读</option>
                   <option value="storage:write">S3 读写</option>
+                  <option value={subscription}>Realtime 实时订阅</option>
                   <option value="combined">AI 与 S3 读写</option>
                 </select>
               </label>
@@ -324,22 +322,27 @@ export function BackendCredentials({
                 </select>
               </label>
             </div>
-            <label>
-              模型约束{' '}
-              <input
-                aria-label="凭据模型约束"
-                value={models}
-                disabled={capability.startsWith('storage:')}
-                onChange={(e) => setModels(e.target.value)}
-                placeholder="逗号分隔；留空仍受实际模型权限控制"
-                style={{ width: '100%' }}
-              />
-            </label>
+            {includesInference(capability) && (
+              <label>
+                模型约束{' '}
+                <input
+                  aria-label="凭据模型约束"
+                  value={models}
+                  onChange={(e) => setModels(e.target.value)}
+                  placeholder="逗号分隔，留空仍受实际模型权限控制"
+                  style={{ width: '100%' }}
+                />
+              </label>
+            )}
             <p>
               <span className="tag">
                 {capability === 'combined' ? 'ai_gateway:invoke + storage:write' : capability}
               </span>{' '}
-              模型约束只收窄访问权，不授予模型或平台运营权限。
+              {includesInference(capability)
+                ? '模型约束只收窄访问权，不授予模型或平台运营权限。'
+                : capability === subscription
+                  ? '仅供后端订阅已登记的查询。请先校验用户对数据的访问权限。'
+                  : '仅用于所选分支范围内的对象存储。'}
             </p>
             <button className="button primary" disabled={busy || !listing?.enabled}>
               创建应用凭据
@@ -373,9 +376,11 @@ export function BackendCredentials({
                 <td>
                   {c.branch_scope === 'self' ? '当前分支' : '分支及后代'}
                   <br />
-                  <small>
-                    {c.allowed_models.length ? c.allowed_models.join(', ') : '实际获授权模型'}
-                  </small>
+                  {c.scopes.includes('ai_gateway:invoke') && (
+                    <small>
+                      {c.allowed_models.length ? c.allowed_models.join(', ') : '实际获授权模型'}
+                    </small>
+                  )}
                 </td>
                 <td>
                   <span className={`status status-${c.state}`}>
@@ -422,7 +427,7 @@ export function BackendCredentials({
       </section>
       {canEdit && (
         <section className="table-card backend-panel" style={{ padding: 24 }}>
-          <h3>检查分支与模型访问范围</h3>
+          <h3>检查 AI 推理凭据的分支与模型权限</h3>
           <p>仅检查凭据和当前授权；不会产生模型推理费用。</p>
           <label>
             应用 Token{' '}
