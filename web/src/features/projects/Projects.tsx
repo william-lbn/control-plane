@@ -192,6 +192,8 @@ export function ProjectWorkspace({
   if (page === 'storage')
     return (
       <ObjectStorage
+        key={projectId}
+        endpoints={endpoints}
         projectId={projectId}
         branches={branches}
         canEdit={canEdit}
@@ -202,6 +204,8 @@ export function ProjectWorkspace({
   if (page === 'auth')
     return (
       <ManagedAuth
+        key={projectId}
+        endpoints={endpoints}
         projectId={projectId}
         branches={branches}
         canAdmin={canAdmin}
@@ -210,7 +214,14 @@ export function ProjectWorkspace({
     );
   if (page === 'data-api')
     return (
-      <DataAPI projectId={projectId} branches={branches} canEdit={canEdit} showError={showError} />
+      <DataAPI
+        key={projectId}
+        endpoints={endpoints}
+        projectId={projectId}
+        branches={branches}
+        canEdit={canEdit}
+        showError={showError}
+      />
     );
   if (page === 'credentials')
     return (

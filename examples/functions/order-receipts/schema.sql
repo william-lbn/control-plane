@@ -2,6 +2,21 @@
 -- One-time application migration before provisioning the branch services.
 -- The parent orders table and own_orders policy belong to this application.
 BEGIN;
+-- Stop before the first DDL if a restricted Function would inherit unsafe grants.
+DO $check$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_database d
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(d.datacl,pg_catalog.acldefault('d',d.datdba))
+        ) a
+        WHERE d.datname = current_database() AND a.grantee = 0
+          AND a.privilege_type IN ('TEMPORARY','CREATE')
+    ) THEN
+        RAISE EXCEPTION 'Review PUBLIC TEMPORARY and CREATE privileges on the application database before provisioning Functions';
+    END IF;
+END;
+$check$;
 ALTER TABLE :"orders_schema".orders ADD UNIQUE (id, payload_sha256);
 CREATE TABLE :"orders_schema".order_receipts (
     order_id text PRIMARY KEY CHECK (order_id ~ '^[A-Za-z0-9_-]{1,120}$'),

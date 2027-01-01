@@ -254,6 +254,24 @@ The private JSON file supplies these fields from the same application run.
 
 #### Prepare an application for its first delivery
 
+Choose the active Writer and its application database on the target branch.
+Use that database for Auth, Data API, Storage and the Function. The Console
+suggests the Writer's connection default on first enablement. Review any
+override before submitting. The service keeps its database binding after a
+failed installation or disablement. Retrying an operation keeps the same input.
+
+Before the migration, the database owner should review grants inherited by
+the Function role. PostgreSQL normally grants TEMPORARY to PUBLIC. On a new
+database dedicated to this application, preserve access for the owner and
+explicitly authorized roles and remove PUBLIC TEMPORARY and CREATE privileges
+before deploying. On a shared database, provision an isolated database instead
+of changing grants for other users. Use the real database name with psql.
+
+```sql
+SELECT current_database() AS app_database \gset
+REVOKE TEMPORARY, CREATE ON DATABASE :"app_database" FROM PUBLIC;
+```
+
 Use the application-owned [order receipt migration](../examples/functions/order-receipts/schema.sql)
 once, after creating the orders table above and before enabling services or writing
 any order. Use the approved application schema as `orders_schema` and the actual

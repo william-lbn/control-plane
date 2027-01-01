@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, projectPath } from '../../api';
-import type { Branch, Operation, Runtime } from '../../api';
+import { serviceDatabase } from '../../shared/serviceDatabase';
+import type { Branch, Endpoint, Operation, Runtime } from '../../api';
 import { PageHeading, status } from '../../shared/ui';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
@@ -72,11 +73,13 @@ type AppUser = {
 export function ManagedAuth({
   projectId,
   branches,
+  endpoints,
   canAdmin,
   showError,
 }: {
   projectId: string;
   branches: Branch[];
+  endpoints: Endpoint[];
   canAdmin: boolean;
   showError: (e: unknown) => void;
 }) {
@@ -88,7 +91,8 @@ export function ManagedAuth({
       '',
   );
   const [instance, setInstance] = useState<Instance | null>(null);
-  const [database, setDatabase] = useState('postgres');
+  const [draft, setDraft] = useState<string>();
+  const database = serviceDatabase(endpoints, projectId, branch, instance?.spec?.database, draft);
   const [origins, setOrigins] = useState('');
   const [requireEmailVerification, setRequireEmailVerification] = useState(false);
   const [emailOTPEnabled, setEmailOTPEnabled] = useState(false);
@@ -127,7 +131,6 @@ export function ManagedAuth({
     if (epoch.current !== current) return;
     setInstance(value);
     if (value.spec) {
-      setDatabase(value.spec.database);
       setOrigins(value.spec.allowed_origins.join('\n'));
       setRequireEmailVerification(value.spec.require_email_verification ?? false);
       setEmailOTPEnabled(value.spec.email_otp_enabled ?? false);
@@ -168,7 +171,7 @@ export function ManagedAuth({
     token.current = '';
     setTokenReady(false);
     setBusy(false);
-    setDatabase('postgres');
+
     setOrigins('');
     setRequireEmailVerification(false);
     setEmailOTPEnabled(false);
@@ -396,7 +399,11 @@ export function ManagedAuth({
           <select
             aria-label="Auth 分支"
             value={branch}
-            onChange={(e) => setBranch(e.target.value)}
+            onChange={(e) => {
+              setDraft(undefined);
+              setInstance(null);
+              setBranch(e.target.value);
+            }}
             disabled={busy}
           >
             {branches.map((b) => (
@@ -443,10 +450,17 @@ export function ManagedAuth({
             <input
               aria-label="Auth 数据库"
               value={database}
-              onChange={(e) => setDatabase(e.target.value)}
-              disabled={busy || active}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="请输入当前分支的应用数据库"
+              maxLength={63}
+              disabled={busy || !instance || !!instance.spec}
               required
             />
+            <span className="muted">
+              {instance?.spec
+                ? '已绑定数据库，停用后重新启用时仍使用此库。'
+                : '首次启用后绑定此库。请确认应用数据和授权都在此库。'}
+            </span>
           </label>
           <label>
             可信来源（每行一个精确 Origin）
@@ -669,7 +683,12 @@ export function ManagedAuth({
             />
             <button
               className="button primary"
-              disabled={busy || !instance?.driver_enabled || instance.state !== 'disabled'}
+              disabled={
+                busy ||
+                !database.trim() ||
+                !instance?.driver_enabled ||
+                instance.state !== 'disabled'
+              }
             >
               启用 Auth
             </button>

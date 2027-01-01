@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, projectPath } from '../../api';
-import type { Branch, Operation, Runtime } from '../../api';
+import { serviceDatabase } from '../../shared/serviceDatabase';
+import type { Branch, Endpoint, Operation, Runtime } from '../../api';
 import { Empty, PageHeading, status } from '../../shared/ui';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
@@ -27,11 +28,13 @@ type Instance = {
 export function DataAPI({
   projectId,
   branches,
+  endpoints,
   canEdit,
   showError,
 }: {
   projectId: string;
   branches: Branch[];
+  endpoints: Endpoint[];
   canEdit: boolean;
   showError: (error: unknown) => void;
 }) {
@@ -39,7 +42,8 @@ export function DataAPI({
     branches.find((b) => b.is_default)?.id || branches[0]?.id || '',
   );
   const [instance, setInstance] = useState<Instance | null>(null);
-  const [database, setDatabase] = useState('postgres');
+  const [draft, setDraft] = useState<string>();
+  const database = serviceDatabase(endpoints, projectId, branch, instance?.spec?.database, draft);
   const [schema, setSchema] = useState('app_data');
   const [issuer, setIssuer] = useState('');
   const [audience, setAudience] = useState('');
@@ -66,7 +70,7 @@ export function DataAPI({
     setResponse('');
     setOperation(null);
     setTrackingNotice('');
-    setDatabase('postgres');
+
     setSchema('app_data');
     setIssuer('');
     setAudience('');
@@ -80,7 +84,6 @@ export function DataAPI({
           if (epoch.current !== current) return;
           setInstance(value);
           if (value.spec) {
-            setDatabase(value.spec.database);
             setSchema(value.spec.schema);
             setIssuer(value.spec.issuer);
             setAudience(value.spec.audience);
@@ -241,7 +244,11 @@ export function DataAPI({
           <select
             aria-label="Data API 分支"
             value={branch}
-            onChange={(e) => setBranch(e.target.value)}
+            onChange={(e) => {
+              setDraft(undefined);
+              setInstance(null);
+              setBranch(e.target.value);
+            }}
             disabled={busy || sending}
           >
             {branches.map((b) => (
@@ -284,10 +291,17 @@ export function DataAPI({
             <input
               aria-label="Data API 数据库"
               value={database}
-              onChange={(e) => setDatabase(e.target.value)}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="请输入当前分支的应用数据库"
+              maxLength={63}
               required
-              disabled={busy || instance?.state === 'active'}
+              disabled={busy || !instance || !!instance.spec}
             />
+            <span className="muted">
+              {instance?.spec
+                ? '已绑定数据库，停用后重新启用时仍使用此库。'
+                : '首次启用后绑定此库。请确认应用数据和授权都在此库。'}
+            </span>
           </label>
           <label>
             应用 Schema{' '}
@@ -358,6 +372,7 @@ export function DataAPI({
                 (!!operation && ['queued', 'running', 'retry_wait'].includes(operation.state)) ||
                 !canEdit ||
                 !instance?.driver_enabled ||
+                !database.trim() ||
                 !['disabled'].includes(instance?.state || '')
               }
             >

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import './storage.css';
 import { storageBlobDigest } from './fileDigest';
 import { api, projectPath } from '../../api';
-import type { Branch, Operation } from '../../api';
+import { serviceDatabase } from '../../shared/serviceDatabase';
+import type { Branch, Endpoint, Operation } from '../../api';
 import { PageHeading, status } from '../../shared/ui';
 import { newRequestKey } from '../../shared/requestKey';
 import { followOperation } from '../../shared/followOperation';
@@ -39,12 +40,14 @@ type ObjectEntry = {
 export function ObjectStorage({
   projectId,
   branches,
+  endpoints,
   canEdit,
   canAdmin,
   showError,
 }: {
   projectId: string;
   branches: Branch[];
+  endpoints: Endpoint[];
   canEdit: boolean;
   canAdmin: boolean;
   showError: (e: unknown) => void;
@@ -55,7 +58,8 @@ export function ObjectStorage({
   const [instance, setInstance] = useState<Instance | null>(null);
   const objectLimit = instance?.limits?.object_bytes ?? 8 * 1024 * 1024;
   const branchLimit = instance?.limits?.branch_bytes ?? 100 * 1024 * 1024;
-  const [database, setDatabase] = useState('postgres');
+  const [draft, setDraft] = useState<string>();
+  const database = serviceDatabase(endpoints, projectId, branch, instance?.spec?.database, draft);
   const [buckets, setBuckets] = useState<Bucket[]>([]);
   const [bucket, setBucket] = useState('');
   const [bucketName, setBucketName] = useState('');
@@ -111,7 +115,6 @@ export function ObjectStorage({
     const value = await api<Instance>(path);
     if (epoch.current !== current) return;
     setInstance(value);
-    if (value.spec) setDatabase(value.spec.database);
   }
   useEffect(() => {
     const current = ++epoch.current;
@@ -163,7 +166,7 @@ export function ObjectStorage({
     }
   }
   async function mutate(disable: boolean) {
-    if (!instance) return;
+    if (!instance || (!disable && !database.trim())) return;
     const body = disable ? undefined : { database };
     const fingerprint = JSON.stringify([path, instance.generation, disable, body]);
     if (uncertainKey.current?.fingerprint !== fingerprint)
@@ -512,7 +515,11 @@ export function ObjectStorage({
               aria-label="存储分支"
               value={branch}
               disabled={busy}
-              onChange={(e) => setBranch(e.target.value)}
+              onChange={(e) => {
+                setDraft(undefined);
+                setInstance(null);
+                setBranch(e.target.value);
+              }}
             >
               {branches.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -526,9 +533,16 @@ export function ObjectStorage({
             <input
               aria-label="存储数据库"
               value={database}
-              disabled={busy || !!instance?.spec || !canAdmin}
-              onChange={(e) => setDatabase(e.target.value)}
+              disabled={busy || !instance || !!instance.spec || !canAdmin}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="请输入当前分支的应用数据库"
+              maxLength={63}
             />
+            <span className="muted">
+              {instance?.spec
+                ? '已绑定数据库，停用后重新启用时仍使用此库。'
+                : '首次启用后绑定此库。请确认应用数据和授权都在此库。'}
+            </span>
           </label>
         </div>
         <p className="muted">
@@ -570,7 +584,10 @@ export function ObjectStorage({
             <button
               className="button"
               disabled={
-                busy || !instance?.driver_enabled || (!!instance && instance.state !== 'disabled')
+                busy ||
+                !database.trim() ||
+                !instance?.driver_enabled ||
+                instance.state !== 'disabled'
               }
               onClick={() => void mutate(false)}
             >
