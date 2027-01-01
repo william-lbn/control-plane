@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { admitReceipt } from '../../../examples/functions/order-receipts/index.mjs';
+import { admitReceipt, receiptDatabase, receiptFailure } from '../../../examples/functions/order-receipts/index.mjs';
 
 const order = { id: 'sale_1', payload_sha256: 'c'.repeat(64) };
 const bytes = Buffer.from(JSON.stringify(order));
@@ -84,5 +84,68 @@ test('order effect rejects a noncanonical or altered object snapshot', () => {
     { sha256: createHash('sha256').update(alternate).digest('hex') },
   ]) {
     assert.equal(admitReceipt({ ...body, data: { ...data, ...patch } }, invocation), null);
+  }
+});
+
+const database = 'postgresql://role:pass%23word@proxy.example:5432/orders';
+const trust = 'sslmode=verify-full&sslrootcert=%2Fetc%2Fneon-function%2Fsql-ca.crt';
+const selector = 'endpoint=ep-0123456789abcdef';
+const restricted = database + '?' + trust + '&options=' + encodeURIComponent(selector);
+
+test('order SQL preserves the Writer separately from TLS settings', () => {
+  assert.deepEqual(receiptDatabase(restricted), {
+    connectionString: database,
+    options: selector,
+    ca: '/etc/neon-function/sql-ca.crt',
+    servername: 'proxy.example',
+  });
+});
+
+test('order SQL follows another Writer and arbitrary parameter order', () => {
+  const other = 'endpoint=ep-fedcba9876543210';
+  const input = database + '?options=' + encodeURIComponent(other) + '&' + trust;
+  assert.equal(receiptDatabase(input).options, other);
+});
+
+test('order SQL rejects absent or extra options and duplicate keys', () => {
+  for (const key of ['options', 'sslmode', 'sslrootcert']) {
+    const url = new URL(restricted);
+    url.searchParams.append(key, url.searchParams.get(key));
+    assert.throws(() => receiptDatabase(url));
+    url.searchParams.delete(key);
+    assert.throws(() => receiptDatabase(url));
+  }
+  assert.throws(() => receiptDatabase(restricted + '&host=unexpected'));
+});
+
+test('order SQL rejects injected startup settings and malformed selectors', () => {
+  for (const value of [selector + ' -c role=other', selector + '\n', 'endpoint=ep-x', '']) {
+    const url = new URL(restricted);
+    url.searchParams.set('options', value);
+    assert.throws(() => receiptDatabase(url));
+  }
+});
+
+test('order SQL rejects invalid trust without disclosing credentials', () => {
+  for (const input of [
+    restricted.replace('verify-full', 'require'),
+    restricted.replace('postgresql:', 'http:'),
+    restricted.replace('proxy.example', 'bad host'),
+    restricted + '#fragment',
+  ]) {
+    assert.throws(() => receiptDatabase(input), { message: 'Invalid receipt connection' });
+  }
+});
+
+test('order SQL emits only bounded failure categories', () => {
+  for (const [code, category] of [
+    ['ECONNRESET', 'connection'],
+    ['28P01', 'connection'],
+    ['08006', 'connection'],
+    ['42501', 'statement'],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'trust'],
+    ['untrusted', 'unclassified'],
+  ]) {
+    assert.equal(receiptFailure({ code, message: restricted }), 'receipt:' + category);
   }
 });

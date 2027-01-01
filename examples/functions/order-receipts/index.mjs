@@ -46,26 +46,63 @@ export function admitReceipt(input, invocation) {
   };
 }
 
+// The manager binds the selector to this branch's Writer before launch.
+// pg merges URI parameters with the client configuration, so pass only the
+// validated startup selector and configure certificate verification ourselves.
+export function receiptDatabase(input) {
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new Error('Invalid receipt connection');
+  }
+  const params = url.searchParams;
+  const options = params.get('options');
+  const ca = params.get('sslrootcert');
+  if (
+    url.protocol !== 'postgresql:' ||
+    !url.hostname ||
+    !url.port ||
+    !url.username ||
+    !url.password ||
+    url.pathname.length <= 1 ||
+    url.hash ||
+    params.size !== 3 ||
+    params.get('sslmode') !== 'verify-full' ||
+    !ca ||
+    !options ||
+    !/^endpoint=ep-[a-f0-9]{16}$/.test(options)
+  ) {
+    throw new Error('Invalid receipt connection');
+  }
+  url.search = '';
+  return { connectionString: url.toString(), options, ca, servername: url.hostname };
+}
+
+export function receiptFailure(error) {
+  const code = error?.code;
+  if (typeof code !== 'string') return 'receipt:unclassified';
+  if (/^(08|28)[A-Z0-9]{3}$/.test(code)) return 'receipt:connection';
+  if (/^[0-9A-Z]{5}$/.test(code) && /^\d/.test(code)) return 'receipt:statement';
+  if (/^E(CONN|HOST|NET|PIPE|TIMEDOUT|NOTFOUND|AI_)/.test(code)) return 'receipt:connection';
+  if (/^(ERR_TLS_|CERT_|UNABLE_TO_|DEPTH_ZERO_)/.test(code)) return 'receipt:trust';
+  return 'receipt:unclassified';
+}
+
 let pool;
 async function database() {
-  const { default: pg } = await import('pg');
   if (pool) return pool;
-  const url = new URL(process.env.DATABASE_URL);
-  const ca = url.searchParams.get('sslrootcert');
-  if (!ca || !url.hostname || url.searchParams.get('sslmode') !== 'verify-full') {
-    throw Error('Verified SQL trust required');
-  }
-  // The platform sets search_path on the branch-scoped role. Discard URI
-  // options so the driver cannot override that role or TLS settings.
-  url.search = '';
+  const { default: pg } = await import('pg');
+  const { connectionString, options, ca, servername } = receiptDatabase(process.env.DATABASE_URL);
   pool = new pg.Pool({
-    connectionString: url.toString(),
+    connectionString,
+    options,
     max: 1,
     connectionTimeoutMillis: 20000,
     idleTimeoutMillis: 5000,
     ssl: {
       ca: readFileSync(ca, 'utf8'),
-      servername: url.hostname,
+      servername,
       rejectUnauthorized: true,
       minVersion: 'TLSv1.3',
     },
@@ -118,7 +155,9 @@ export default {
     let status;
     try {
       status = await store(row);
-    } catch {
+    } catch (error) {
+      // Log only a bounded category. Never expose the URL, trigger or driver message.
+      console.error(receiptFailure(error));
       // A connection loss after commit is ambiguous. Never enqueue a second
       // write or turn it into a positive acknowledgement without a readback.
       return new Response('Reconcile original receipt', { status: 409 });
