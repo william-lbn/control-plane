@@ -1,8 +1,11 @@
 import { verifyEffect } from './order-effect';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import {
+  beforeDelivery,
+  changeReceipt,
   dispatchReceipt,
   receiptObject,
   snapshotReceipt,
@@ -22,26 +25,31 @@ type Site = {
   database: string;
 };
 
-async function scopedAccess(file: string, binding: string): Promise<Access> {
+async function privateRecord(file: string) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await handle.stat();
     assert(info.isFile() && !(info.mode & 0o077) && info.size > 0 && info.size <= 64 * 1024);
-    const access = JSON.parse(await handle.readFile('utf8'));
-    validateScope(access, binding);
-    for (const token of [access.download_token, access.subscription_token]) {
-      assert(typeof token === 'string' && /^[!-~]+$/.test(token));
-    }
-    assert(access.download_token !== access.subscription_token);
-    return access;
+    return JSON.parse(await handle.readFile('utf8'));
   } finally {
     await handle.close();
   }
 }
 
+async function scopedAccess(file: string, binding: string): Promise<Access> {
+  const access = await privateRecord(file);
+  validateScope(access, binding);
+  for (const token of [access.download_token, access.subscription_token]) {
+    assert(typeof token === 'string' && /^[!-~]+$/.test(token));
+  }
+  assert(access.download_token !== access.subscription_token);
+  return access;
+}
+
 // Never send Console cookies to the application paths. Never log a URL,
 // authorization value, raw object, cursor, or exception from the HTTP client.
-async function readBody(url: URL, subscription?: string) {
+async function readBody(url: URL, subscription?: string, cursor?: string) {
+  if (cursor !== undefined) assert(subscription && /^[!-~]+$/.test(cursor));
   const signal = AbortSignal.timeout(90000);
   const response = await fetch(url, {
     method: 'GET',
@@ -50,7 +58,11 @@ async function readBody(url: URL, subscription?: string) {
     credentials: 'omit',
     signal,
     headers: subscription
-      ? { Authorization: 'Bearer ' + subscription, Accept: 'text/event-stream' }
+      ? {
+          Authorization: 'Bearer ' + subscription,
+          Accept: 'text/event-stream',
+          ...(cursor === undefined ? {} : { 'Last-Event-ID': cursor }),
+        }
       : {},
   });
   assert(response.body);
@@ -78,6 +90,93 @@ async function readBody(url: URL, subscription?: string) {
     }
   } finally {
     await reader.cancel();
+  }
+}
+
+type Stream = Pick<
+  Access,
+  'binding_sha256' | 'query_id' | 'query_name' | 'source_id' | 'subscription_token'
+>;
+
+function streamURL(s: Stream, site: Site, order: DeliveryOrder) {
+  const url = new URL('/realtime/v1/' + site.branch_id + '/queries/' + s.query_name, site.origin);
+  assert(url.protocol === 'https:' && url.origin === site.origin);
+  url.searchParams.set('arg', order.id);
+  return url;
+}
+
+function streamBinding(s: Stream, site: Site, order: DeliveryOrder) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        s.binding_sha256,
+        s.source_id,
+        s.query_id,
+        s.query_name,
+        site.origin,
+        site.branch_id,
+        site.writer_id,
+        site.database,
+        order.id,
+        order.payload_sha256,
+      ]),
+    )
+    .digest('hex');
+}
+
+// Read the original application order before uploading its object. The only
+// persistent cursor is an exclusive private file on the operator host.
+export async function captureOrderStream(
+  file: string,
+  site: Site,
+  order: DeliveryOrder,
+  binding: string,
+  read: Reader,
+) {
+  try {
+    const s: Stream = await privateRecord(file);
+    assert(s.binding_sha256 === binding);
+    assert(typeof s.subscription_token === 'string' && /^[!-~]+$/.test(s.subscription_token));
+    assert(typeof s.source_id === 'string' && /^rts_[a-f0-9]{24}$/.test(s.source_id));
+    assert(typeof s.query_id === 'string' && /^rtq_[a-f0-9]{24}$/.test(s.query_id));
+    assert(typeof s.query_name === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(s.query_name));
+    const base = '/api/v1/projects/' + site.project_id + '/branches/' + site.branch_id;
+    const [sources, queries] = await Promise.all([
+      read(base + '/realtime/sources'),
+      read(base + '/realtime/sources/' + s.source_id + '/queries'),
+    ]);
+    checkStream(sources, queries, site, s);
+    const frame = await readBody(streamURL(s, site, order), s.subscription_token);
+    const fence = beforeDelivery(frame.toString('utf8'));
+    const key = streamBinding(s, site, order);
+    const handle = await open(file + '.resume', 'wx', 0o600);
+    try {
+      await handle.writeFile(JSON.stringify({ key, frame: frame.toString('utf8') }));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    return { key, cursor_sha256: fence.cursor_sha256 };
+  } catch {
+    throw Error('Unable to retain the initial Realtime order position');
+  }
+}
+
+function checkStream(
+  sources: any,
+  queries: any,
+  site: Site,
+  s: Pick<DeliveryScope, 'source_id' | 'query_id' | 'query_name'>,
+) {
+  for (const [list, expected] of [
+    [sources, s.source_id],
+    [queries, s.query_id],
+  ] as const) {
+    assert(list.enabled === true && Array.isArray(list.items));
+    const rows = list.items.filter((item: { id: string }) => item.id === expected);
+    assert(rows.length === 1 && rows[0].state === 'ready' && rows[0].writer_id === site.writer_id);
+    if (expected === s.source_id) assert(rows[0].database_name === site.database);
+    if (expected === s.query_id) assert(rows[0].query_name === s.query_name);
   }
 }
 
@@ -148,16 +247,7 @@ async function checkSite(
       s.object_key ===
         trigger.storage_object_created.prefix + order.id + '/' + order.payload_sha256 + '.json',
   );
-  for (const [list, expected] of [
-    [sources, s.source_id],
-    [queries, s.query_id],
-  ] as const) {
-    assert(list.enabled === true && Array.isArray(list.items));
-    const rows = list.items.filter((item: { id: string }) => item.id === expected);
-    assert(rows.length === 1 && rows[0].state === 'ready' && rows[0].writer_id === site.writer_id);
-    if (expected === s.source_id) assert(rows[0].database_name === site.database);
-    if (expected === s.query_id) assert(rows[0].query_name === s.query_name);
-  }
+  checkStream(sources, queries, site, s);
   return { id: fn.id, version: fn.version_token, active_deployment: fn.active_deployment_id };
 }
 
@@ -182,6 +272,7 @@ export async function readOrderDelivery(
   binding: string,
   read: Reader,
   readEffect: () => Promise<unknown>,
+  streamFile?: string,
 ) {
   let stage = 'private inputs';
   try {
@@ -225,10 +316,17 @@ export async function readOrderDelivery(
     );
     stage = 'application effect';
     const effect = verifyEffect(await readEffect(), order, s, dispatch, downloaded);
+    const stream = streamURL(s, site, order);
+    let replay;
+    if (streamFile) {
+      stage = 'Realtime reconnect';
+      const saved = await privateRecord(streamFile + '.resume');
+      assert(saved.key === streamBinding(s, site, order));
+      const start = beforeDelivery(saved.frame);
+      const change = await readBody(stream, s.subscription_token, start.cursor);
+      replay = changeReceipt(change.toString('utf8'), order, dispatch, start.cursor_sha256);
+    }
     stage = 'Realtime snapshot';
-    const channel = '/realtime/v1/' + site.branch_id + '/queries/' + s.query_name;
-    const stream = new URL(channel, site.origin);
-    stream.searchParams.set('arg', order.id);
     const frame = await readBody(stream, s.subscription_token);
     const live = snapshotReceipt(frame.toString('utf8'), order, dispatch);
     stage = 'final service scope';
@@ -253,6 +351,7 @@ export async function readOrderDelivery(
       source: s.source_id,
       query: s.query_id,
       snapshot: live,
+      ...(replay ? { replay } : {}),
     };
   } catch {
     throw Error('Original order delivery unconfirmed at ' + stage);

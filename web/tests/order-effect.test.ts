@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { snapshotReceipt } from '../e2e/order-delivery.ts';
+import { beforeDelivery, changeReceipt, snapshotReceipt } from '../e2e/order-delivery.ts';
 import { effectSelect, verifyEffect } from '../e2e/order-effect.ts';
 
 const order = { id: 'sale_1', payload_sha256: 'c'.repeat(64) };
@@ -85,5 +85,60 @@ test('order effect snapshot requires the same event and logical invocation', () 
     frame([...columns.slice(0, 3), 'id'], data),
   ]) {
     assert.throws(() => snapshotReceipt(invalid, order, dispatch));
+  }
+});
+
+const columns = ['event_id', 'id', 'payload_sha256', 'invocation_id'];
+const fields = [dispatch.event, order.id, order.payload_sha256, dispatch.invocation];
+function event(kind: string, cursor: string, rows: unknown[], cols = columns) {
+  return (
+    'id: ' + cursor + '\nevent: ' + kind + '\ndata: ' + JSON.stringify({ columns: cols, rows })
+  );
+}
+
+test('order stream needs an empty delivery with all expected columns', () => {
+  for (const frame of [
+    event('snapshot', 'a', [fields]),
+    event('snapshot', 'a', [], columns.slice(1)),
+    event('snapshot', 'a', [], [columns[0], ...columns.slice(0, 3)]),
+    event('change', 'a', []),
+    event('snapshot', 'a\r', []),
+  ])
+    assert.throws(() => beforeDelivery(frame));
+});
+
+test('order stream links one resumed delivery without exporting cursors', () => {
+  const start = beforeDelivery(event('snapshot', 'source-id', []));
+  const result = changeReceipt(
+    event('change', 'end-id', [fields]),
+    order,
+    dispatch,
+    start.cursor_sha256,
+  );
+  assert.deepEqual(result, {
+    before_sha256: createHash('sha256').update('source-id').digest('hex'),
+    change_sha256: createHash('sha256').update('end-id').digest('hex'),
+  });
+});
+
+test('order stream rejects a fresh snapshot, a heartbeat or an unchanged cursor', () => {
+  const start = beforeDelivery(event('snapshot', 'source', []));
+  for (const frame of [
+    event('snapshot', 'next', [fields]),
+    ': heartbeat',
+    event('change', 'source', [fields]),
+    event('change', 'next', [fields]) + '\nid: other',
+  ])
+    assert.throws(() => changeReceipt(frame, order, dispatch, start.cursor_sha256));
+});
+
+test('order stream rejects a different event, invocation or payload on resume', () => {
+  const { cursor_sha256 } = beforeDelivery(event('snapshot', 'source', []));
+  for (const i of fields.keys()) {
+    const values = [...fields];
+    values[i] += '-other';
+    assert.throws(() =>
+      changeReceipt(event('change', 'next', [values]), order, dispatch, cursor_sha256),
+    );
   }
 });

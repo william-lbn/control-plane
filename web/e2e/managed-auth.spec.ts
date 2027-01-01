@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { effectSelect } from './order-effect';
-import { readOrderDelivery } from './read-order-delivery';
+import { captureOrderStream, readOrderDelivery } from './read-order-delivery';
 import assert from 'node:assert/strict';
 import {
   branchScope,
@@ -27,9 +27,11 @@ test('C3 retained order on the original authorized branch', async ({
   const scope = branchScope(fixture);
   const requestedMode = process.env.NEON_C3_ORDER_MODE ?? 'observe';
   const delivery = process.env.NEON_C3_ORDER_DELIVERY;
-  if (delivery !== undefined) {
+  const stream = process.env.NEON_C3_ORDER_STREAM;
+  if (delivery !== undefined || stream !== undefined) {
     assert(
-      delivery.length > 0 &&
+      (delivery === undefined || delivery.length > 0) &&
+        (stream === undefined || stream.length > 0) &&
         requestedMode === 'readback' &&
         typeof fixture.expected_binding_sha256 === 'string' &&
         /^[a-f0-9]{64}$/.test(fixture.expected_binding_sha256),
@@ -250,6 +252,18 @@ test('C3 retained order on the original authorized branch', async ({
       },
     });
     report.result = 'original_order_read_back';
+    if (stream && !delivery) {
+      assert(realtime.enabled === true);
+      report.stream = await captureOrderStream(
+        stream,
+        { ...fixture, database: data.spec.database },
+        order,
+        binding.binding_sha256,
+        (url) => read(operator, url),
+      );
+      assert(bind(await snapshot()).binding_sha256 === binding.binding_sha256);
+      report.delivery_state = 'before_upload_cursor_retained';
+    }
     if (delivery) {
       report.delivery_state = 'unconfirmed';
       await save();
@@ -265,10 +279,13 @@ test('C3 retained order on the original authorized branch', async ({
           assert(response.status() === 200);
           return response.json();
         },
+        stream,
       );
       assert(bind(await snapshot()).binding_sha256 === binding.binding_sha256);
       report.delivery = evidence;
-      report.delivery_state = 'object_dispatch_effect_and_snapshot_matched';
+      report.delivery_state = evidence.replay
+        ? 'object_dispatch_effect_replay_and_snapshot_matched'
+        : 'object_dispatch_effect_and_snapshot_matched';
     }
   } finally {
     report.finished_at = new Date().toISOString();

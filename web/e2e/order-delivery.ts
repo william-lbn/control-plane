@@ -100,24 +100,48 @@ export function dispatchReceipt(
   };
 }
 
-// Realtime currently emits one JSON data line per signed SSE frame. Do not
-// treat a heartbeat, a resumed change or an unscoped multi-row result as proof.
-export function snapshotReceipt(
-  frame: string,
-  order: DeliveryOrder,
-  dispatch?: { invocation: string; event: string },
-) {
+// Only the operator process retains a resumable cursor. Exported records use its digest.
+function eventFrame(frame: string, kind: 'snapshot' | 'change') {
   const lines = frame.split('\n');
   const ids = lines.filter((line) => line.startsWith('id: '));
   const data = lines.filter((line) => line.startsWith('data: '));
   assert(
     lines.length === 3 &&
-      lines.includes('event: snapshot') &&
+      lines.includes('event: ' + kind) &&
       ids.length === 1 &&
-      ids[0].slice(4).trim() &&
+      /^[!-~]+$/.test(ids[0].slice(4)) &&
       data.length === 1,
-    'Expected the initial Realtime snapshot',
+    'Unexpected Realtime event',
   );
+  const { columns, rows } = JSON.parse(data[0].slice(6));
+  return { cursor: ids[0].slice(4), columns, rows };
+}
+
+function digestCursor(cursor: string) {
+  return createHash('sha256').update(cursor).digest('hex');
+}
+
+export function beforeDelivery(frame: string) {
+  const { cursor, columns, rows } = eventFrame(frame, 'snapshot');
+  const fields = ['id', 'payload_sha256', 'event_id', 'invocation_id'];
+  assert(
+    Array.isArray(columns) &&
+      columns.length === fields.length &&
+      fields.every((key) => columns.includes(key)) &&
+      Array.isArray(rows) &&
+      rows.length === 0,
+    'Realtime already contains a delivery or the registered query differs',
+  );
+  return { cursor, cursor_sha256: digestCursor(cursor) };
+}
+
+function deliveryFrame(
+  frame: string,
+  kind: 'snapshot' | 'change',
+  order: DeliveryOrder,
+  dispatch?: { invocation: string; event: string },
+) {
+  const { cursor, columns, rows } = eventFrame(frame, kind);
   const fields = dispatch
     ? {
         id: order.id,
@@ -126,7 +150,6 @@ export function snapshotReceipt(
         invocation_id: dispatch.invocation,
       }
     : { id: order.id, payload_sha256: order.payload_sha256 };
-  const { columns, rows } = JSON.parse(data[0].slice(6));
   assert(
     Array.isArray(columns) &&
       columns.length === Object.keys(fields).length &&
@@ -139,5 +162,25 @@ export function snapshotReceipt(
       ),
     'Expected exactly one matching order from Realtime',
   );
-  return { cursor_sha256: createHash('sha256').update(ids[0].slice(4)).digest('hex') };
+  return { cursor_sha256: digestCursor(cursor) };
+}
+
+export function snapshotReceipt(
+  frame: string,
+  order: DeliveryOrder,
+  dispatch?: { invocation: string; event: string },
+) {
+  return deliveryFrame(frame, 'snapshot', order, dispatch);
+}
+
+export function changeReceipt(
+  frame: string,
+  order: DeliveryOrder,
+  dispatch: { invocation: string; event: string },
+  before: string,
+) {
+  assert(/^[a-f0-9]{64}$/.test(before));
+  const after = deliveryFrame(frame, 'change', order, dispatch);
+  assert(after.cursor_sha256 !== before, 'Original cursor was replayed');
+  return { before_sha256: before, change_sha256: after.cursor_sha256 };
 }
