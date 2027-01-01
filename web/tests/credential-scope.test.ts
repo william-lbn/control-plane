@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { credentialFields, includesInference } from '../src/features/credentials/credentialScope.ts';
+import {
+  credentialFields,
+  includesInference,
+} from '../src/features/credentials/credentialScope.ts';
 
 test('credential scope separates subscriptions from model and storage access', () => {
   assert.equal(includesInference('realtime:subscribe'), false);
