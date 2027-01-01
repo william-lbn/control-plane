@@ -1,3 +1,5 @@
+import { checkStreamIsolation } from './check-stream-isolation';
+import type { APIRequestContext } from '@playwright/test';
 import { verifyEffect } from './order-effect';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -273,6 +275,7 @@ export async function readOrderDelivery(
   read: Reader,
   readEffect: () => Promise<unknown>,
   streamFile?: string,
+  isolation?: { file: string; operator: APIRequestContext },
 ) {
   let stage = 'private inputs';
   try {
@@ -326,6 +329,24 @@ export async function readOrderDelivery(
       const change = await readBody(stream, s.subscription_token, start.cursor);
       replay = changeReceipt(change.toString('utf8'), order, dispatch, start.cursor_sha256);
     }
+    let lifecycle;
+    if (isolation) {
+      assert(replay);
+      stage = 'subscriber isolation';
+      const plan = await privateRecord(isolation.file);
+      try {
+        lifecycle = await checkStreamIsolation(isolation.operator, site, isolation.file, plan, {
+          url: stream,
+          binding,
+          order,
+          dispatch,
+        });
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith('Subscription isolation unconfirmed at '))
+          stage = e.message;
+        throw e;
+      }
+    }
     stage = 'Realtime snapshot';
     const frame = await readBody(stream, s.subscription_token);
     const live = snapshotReceipt(frame.toString('utf8'), order, dispatch);
@@ -352,6 +373,7 @@ export async function readOrderDelivery(
       query: s.query_id,
       snapshot: live,
       ...(replay ? { replay } : {}),
+      ...(lifecycle ? { lifecycle } : {}),
     };
   } catch {
     throw Error('Original order delivery unconfirmed at ' + stage);

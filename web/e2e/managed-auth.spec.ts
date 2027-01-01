@@ -28,6 +28,19 @@ test('C3 retained order on the original authorized branch', async ({
   const requestedMode = process.env.NEON_C3_ORDER_MODE ?? 'observe';
   const delivery = process.env.NEON_C3_ORDER_DELIVERY;
   const stream = process.env.NEON_C3_ORDER_STREAM;
+  const isolation = process.env.NEON_C3_ORDER_ISOLATION;
+  if (isolation !== undefined) {
+    assert(
+      isolation &&
+        stream &&
+        delivery &&
+        testInfo.retry === 0 &&
+        testInfo.repeatEachIndex === 0 &&
+        testInfo.project.retries === 0 &&
+        testInfo.project.repeatEach === 1,
+      'Isolation requires the original one-shot delivery review',
+    );
+  }
   if (delivery !== undefined || stream !== undefined) {
     assert(
       (delivery === undefined || delivery.length > 0) &&
@@ -280,6 +293,7 @@ test('C3 retained order on the original authorized branch', async ({
           return response.json();
         },
         stream,
+        isolation ? { file: isolation, operator } : undefined,
       );
       assert(bind(await snapshot()).binding_sha256 === binding.binding_sha256);
       report.delivery = evidence;
