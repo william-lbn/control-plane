@@ -337,3 +337,80 @@ func TestManagedSQLRouteBudgetBootstrapSealedSource(t *testing.T) {
 		t.Fatal("unknown bootstrap accepted by SQL route")
 	}
 }
+
+func servingSQLStatus() vmv1.VirtualMachineStatus {
+	var s vmv1.VirtualMachineStatus
+	s.Phase = vmv1.VmScaling
+	s.PodName, s.PodIP, s.Node = "runner", "192.0.2.1", "node"
+	s.Conditions = []metav1.Condition{{Type: "Available", Status: metav1.ConditionTrue}, {Type: "DSGACPUReady", Status: metav1.ConditionFalse}}
+	return s
+}
+
+func TestSQLServingScalingTransition(t *testing.T) {
+	scaling := servingSQLStatus()
+	running := scaling
+	running.Phase = vmv1.VmRunning
+	for _, a := range []vmv1.VirtualMachineStatus{running, scaling} {
+		for _, b := range []vmv1.VirtualMachineStatus{running, scaling} {
+			if !managedSQLServing(a, b) {
+				t.Fatalf("cannot serve %s to %s", a.Phase, b.Phase)
+			}
+		}
+	}
+}
+func TestSQLServingRejectsInactive(t *testing.T) {
+	active := servingSQLStatus()
+	for _, phase := range []vmv1.VmPhase{"", "Pending", "Migrating", "Failed", "Succeeded", "PreMigrating", "Unknown"} {
+		other := active
+		other.Phase = phase
+		if managedSQLServing(active, other) || managedSQLServing(other, active) {
+			t.Fatalf("accepted %s", phase)
+		}
+	}
+}
+func TestSQLServingRejectsRunnerDrift(t *testing.T) {
+	same := servingSQLStatus()
+	for i, edit := range []func(*vmv1.VirtualMachineStatus){
+		func(s *vmv1.VirtualMachineStatus) { s.PodIP = "192.0.2.2" },
+		func(s *vmv1.VirtualMachineStatus) { s.Node = "new" },
+		func(s *vmv1.VirtualMachineStatus) { s.PodName = "new" },
+		func(s *vmv1.VirtualMachineStatus) { s.RestartCount++ },
+	} {
+		b := same
+		edit(&b)
+		if managedSQLServing(same, b) || managedSQLServing(b, same) {
+			t.Fatalf("changed runner %d", i)
+		}
+	}
+}
+func TestSQLServingRequiresAvailability(t *testing.T) {
+	for i, edit := range []func(*vmv1.VirtualMachineStatus){
+		func(s *vmv1.VirtualMachineStatus) { s.PodIP = "invalid" },
+		func(s *vmv1.VirtualMachineStatus) { s.Node = "" },
+		func(s *vmv1.VirtualMachineStatus) { s.PodName = "" },
+		func(s *vmv1.VirtualMachineStatus) { s.Conditions = nil },
+		func(s *vmv1.VirtualMachineStatus) { s.Conditions[0].Status = metav1.ConditionFalse },
+		func(s *vmv1.VirtualMachineStatus) { s.Conditions[0].Status = metav1.ConditionUnknown },
+		func(s *vmv1.VirtualMachineStatus) { s.Conditions = append(s.Conditions, s.Conditions[0]) },
+	} {
+		b := servingSQLStatus()
+		edit(&b)
+		if managedSQLServing(b, b) {
+			t.Fatalf("unconfirmed status %d", i)
+		}
+	}
+}
+
+// Full adapter path runs with the existing route fixture in CI only.
+func TestManagedSQLRouteScalingContinuity(t *testing.T) {
+	s, k, item, _ := managedRouteFixtureVersion(t, 3)
+	vm := k.objects[s.path("vm", item.Workload)]
+	vm["status"] = managedRouteMap(t, servingSQLStatus())
+	if cold, err := s.wakeWorkload(context.Background(), "ep-test", item); err != nil || cold || k.writes != 0 {
+		t.Fatalf("live scaling route: %v", err)
+	}
+	vm["metadata"].(map[string]any)["uid"] = "replaced"
+	if _, err := s.wakeWorkload(context.Background(), "ep-test", item); err == nil || k.writes != 0 {
+		t.Fatal("accepted a different VM while scaling")
+	}
+}

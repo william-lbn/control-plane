@@ -139,6 +139,10 @@ func managedSQLDecodeMap(input map[string]any, target any) error {
 
 // validateManagedSQLRoute每次进入SQL访问/唤醒时读取真实对象。没有任何写API或创建降级路径。
 func (s *Server) validateManagedSQLRoute(ctx context.Context, key string, item route) error {
+	return s.checkManagedSQLRoute(ctx, key, item, false)
+}
+
+func (s *Server) checkManagedSQLRoute(ctx context.Context, key string, item route, requireLive bool) error {
 	b, err := s.managedSQLBinding(key, item)
 	if err != nil {
 		return err
@@ -225,7 +229,8 @@ func (s *Server) validateManagedSQLRoute(ctx context.Context, key string, item r
 	last := new(vmv1.VirtualMachine)
 	if get("vm", item.Workload, last) != nil || string(last.UID) != b.VMUID || last.DeletionTimestamp != nil ||
 		last.Spec.DSGABootstrap == nil || last.Spec.DSGABootstrap.Incarnation != b.Incarnation ||
-		last.Spec.DSGABootstrap.ConfigSecretUID != b.ConfigSecretUID || last.Spec.DSGABootstrap.VMUID != b.VMUID || last.Spec.DSGABootstrap.ComputeInstanceID != b.ComputeInstanceID || !last.Spec.DSGABootstrap.Ready {
+		last.Spec.DSGABootstrap.ConfigSecretUID != b.ConfigSecretUID || last.Spec.DSGABootstrap.VMUID != b.VMUID || last.Spec.DSGABootstrap.ComputeInstanceID != b.ComputeInstanceID || !last.Spec.DSGABootstrap.Ready ||
+		(requireLive && !managedSQLServing(vm.Status, last.Status)) {
 		return errManagedSQLRoute
 	}
 	return nil
@@ -241,14 +246,43 @@ func ValidateManagedSQLRoute(ctx context.Context, kube Kubernetes, namespace, ke
 	return s.validateManagedSQLRoute(ctx, key, item)
 }
 
-func (s *Server) wakeManagedSQLRoute(ctx context.Context, key string, item route) error {
-	if s.sameRoute(ctx, key, item) != nil || s.validateManagedSQLRoute(ctx, key, item) != nil {
-		return errManagedSQLRoute
+// Scaling describes resource convergence, not a new SQL incarnation. Only
+// continue through this phase on the same available Runner. CPU confirmation
+// remains a separate prerequisite for reporting a successful resize.
+func managedSQLServing(before, after vmv1.VirtualMachineStatus) bool {
+	active := func(s vmv1.VirtualMachineStatus) bool {
+		return s.Phase == vmv1.VmRunning || s.Phase == vmv1.VmScaling
 	}
-	vm, err := s.kube.Request(ctx, http.MethodGet, s.path("vm", item.Workload), nil)
-	b, e := s.managedSQLBinding(key, item)
-	if err != nil || e != nil || nested(vm, "metadata", "uid") != b.VMUID || nested(vm, "metadata", "deletionTimestamp") != nil ||
-		nested(vm, "status", "phase") != "Running" {
+	if !active(before) || !active(after) {
+		return false
+	}
+	if before.Phase == vmv1.VmRunning && after.Phase == vmv1.VmRunning {
+		return true
+	}
+	if before.PodName == "" || before.PodName != after.PodName ||
+		before.Node == "" || before.Node != after.Node || before.PodIP != after.PodIP ||
+		net.ParseIP(after.PodIP) == nil || before.RestartCount != after.RestartCount {
+		return false
+	}
+	for _, status := range []vmv1.VirtualMachineStatus{before, after} {
+		available := false
+		for _, condition := range status.Conditions {
+			if condition.Type == "Available" {
+				if available || condition.Status != "True" {
+					return false
+				}
+				available = true
+			}
+		}
+		if !available {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) wakeManagedSQLRoute(ctx context.Context, key string, item route) error {
+	if s.sameRoute(ctx, key, item) != nil || s.checkManagedSQLRoute(ctx, key, item, true) != nil {
 		return errManagedSQLRoute
 	}
 	return s.sameRoute(ctx, key, item)
