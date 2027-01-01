@@ -261,7 +261,11 @@ func (b *dsgaCreationBinding) provisionDSGARuntime(ctx context.Context, fact dsg
 		automatic.MaximumVMMemoryBytes = dsgapi.Uint64(maxMem) * (1 << 20)
 		selection.Automatic = &automatic
 	}
-	return current.publishInitialRuntimeSelection(ctx, clients, selection, plan)
+	approval, err := current.prepareCPU(ctx, plan, qualified, &selection)
+	if err != nil {
+		return err
+	}
+	return current.publishInitialRuntimeSelection(ctx, clients, selection, plan, approval)
 }
 
 func (b *dsgaCreationBinding) ensureDSGACollectorConfig(ctx context.Context, clients kubernetes.Interface, config *core.ConfigMap, kind string) error {
@@ -369,8 +373,8 @@ func waitDSGAQualification(ctx context.Context, clients kubernetes.Interface, or
 	}
 }
 
-func (b *dsgaCreationBinding) publishInitialRuntimeSelection(ctx context.Context, clients kubernetes.Interface, selected runtimeselection.Selection, plan dsgaCreationPlan) error {
-	if selected.Validate() != nil {
+func (b *dsgaCreationBinding) publishInitialRuntimeSelection(ctx context.Context, clients kubernetes.Interface, selected runtimeselection.Selection, plan dsgaCreationPlan, approval *runtimeselection.CPUApproval) error {
+	if selected.Validate() != nil || (approval != nil) != (selected.CPU != nil) || (approval != nil) != (plan.AutomaticCPU != nil) {
 		return errDSGACreationPlan
 	}
 	s := plan.VM.supply()
@@ -380,8 +384,8 @@ func (b *dsgaCreationBinding) publishInitialRuntimeSelection(ctx context.Context
 	if err != nil {
 		return err
 	}
-	var stored dsgaSupplyObject
-	if original != nil && json.Unmarshal(original, &stored) != nil {
+	var stored dsgaRuntimeReceipt
+	if original != nil && (decodeDSGAObject(original, &stored) != nil || (stored.CPU == nil) != (approval == nil)) {
 		return errDSGACreationIdentity
 	}
 	cm, err := clients.CoreV1().ConfigMaps(s.PlatformNamespace).Get(ctx, wanted.Name, metav1.GetOptions{})
@@ -395,6 +399,13 @@ func (b *dsgaCreationBinding) publishInitialRuntimeSelection(ctx context.Context
 	got, err := runtimeselection.Decode(cm, journal.Binding{Namespace: selected.Namespace, Name: selected.Name, VMUID: types.UID(selected.Instance.VMUID), Incarnation: selected.Incarnation}, s.PlatformNamespace)
 	if err != nil || got.Digest() != selected.Digest() || original != nil && stored.UID != string(cm.UID) {
 		return errDSGACreationIdentity
+	}
+	if approval != nil {
+		var before *dsgaRuntimeReceipt
+		if original != nil {
+			before = &stored
+		}
+		return b.linkCPU(ctx, clients, cm, selected, *approval, before)
 	}
 	_, err = b.supplyFact(ctx, "runtime_selection", dsgaSupplyObject{cm.Name, string(cm.UID), selected.Digest()})
 	return err

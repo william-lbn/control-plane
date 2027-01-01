@@ -3,6 +3,7 @@ package control
 // Keep all machine-readable correction data on the same catalog snapshot as
 // admission. Never include a VM profile, host identity or tenant input here.
 type dsgaSizingHint struct {
+	cpuStep             int
 	Reason              string              `json:"reason"`
 	Bounds              createBounds        `json:"bounds"`
 	CPUStepMilli        int                 `json:"cpu_step_milli,omitempty"`
@@ -37,7 +38,7 @@ func (row dsgaProjectPolicy) reserveComputeSelection(b createBounds) (dsgaCreati
 	if err != nil && err != errDSGAProjectBounds {
 		return dsgaCreationPolicy{}, err
 	}
-	h := dsgaSizingHint{Bounds: row.Bounds, MemorySlotMiB: row.Creation.MemorySlotBytes >> 20,
+	h := dsgaSizingHint{cpuStep: row.cpuStep(), Bounds: row.Bounds, MemorySlotMiB: row.Creation.MemorySlotBytes >> 20,
 		MinSelectableMaxCPU: row.minSelectableMaxCPU()}
 	switch {
 	case !row.containsCPU(b.MinCPU, b.MaxCPU) || b.MaxCPU < h.MinSelectableMaxCPU ||

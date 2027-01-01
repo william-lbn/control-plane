@@ -8,16 +8,18 @@ import vmv1 "github.com/neondatabase/autoscaling/neonvm/apis/neonvm/v1"
 const dsgaCPUStepMilli = 250
 
 func (row dsgaProjectPolicy) containsCPU(low, high int) bool {
-	return row.Bounds.MinCPU <= low && low <= high && high <= row.Bounds.MaxCPU &&
-		low%dsgaCPUStepMilli == 0 && high%dsgaCPUStepMilli == 0
+	step := row.cpuStep()
+	return step > 0 && row.Bounds.MinCPU <= low && low <= high && high <= row.Bounds.MaxCPU &&
+		low%step == 0 && high%step == 0
 }
 
 // The release, not the tenant, owns the measured Runner floor. Bounds is the
 // qualified envelope. Defaults only apply to omitted inputs on new resources.
 // A frozen operation contains the selected Pod requests, never this policy.
 type dsgaComputeSizing struct {
-	Defaults    createBounds           `json:"default_bounds"`
-	RunnerFloor dsgaRunnerPodResources `json:"runner_floor"`
+	AutomaticCPU *dsgaCPUGrid           `json:"automatic_cpu,omitempty"`
+	Defaults     createBounds           `json:"default_bounds"`
+	RunnerFloor  dsgaRunnerPodResources `json:"runner_floor"`
 }
 
 func (row dsgaProjectPolicy) initialBounds() createBounds {
@@ -53,6 +55,9 @@ func (row dsgaProjectPolicy) requestedCompute(input *createBounds) (createBounds
 func (row dsgaProjectPolicy) validateComputeSizing() error {
 	if row.ComputeSizing == nil {
 		return nil
+	}
+	if row.ComputeSizing.AutomaticCPU != nil && !row.cpuAutomationReady() {
+		return errDSGACreationPlan
 	}
 	if row.selectableCompact() {
 		return row.validateCompactSizing()
@@ -113,12 +118,9 @@ func (row dsgaProjectPolicy) ordinaryCommittedCPU() bool {
 		top.CPULimitMilli <= vmv1.RuntimeMaximumMillicores
 }
 
-// CPU ownership is separate from the PG memory policy. VM6 can enforce a
-// selected entitlement, but memory pressure alone does not authorize writing
-// a new CPU target. Until that authority is delivered, publish just one CPU
-// value per creation, even when the memory bounds differ.
+// 仅在发行明确覆盖该档位与内存组合时展示可变 CPU。缺失授权时保持原值。
 func (row dsgaProjectPolicy) singleCPUAtBirth() bool {
-	return row.ComputeSizing != nil && (row.Creation.VM.CompactBoot != nil || row.Creation.VM.ProtocolVersion == 6)
+	return row.ComputeSizing != nil && (row.Creation.VM.CompactBoot != nil || row.Creation.VM.ProtocolVersion == 6 && !row.cpuAutomationReady())
 }
 
 // Reserve against both selected maxima, not the initial load. Preserve the
@@ -181,6 +183,11 @@ func (row dsgaProjectPolicy) creationForBounds(b createBounds) (dsgaCreationPoli
 	if row.ComputeSizing == nil {
 		return c, nil
 	}
+	grid, err := row.selectedCPU(b)
+	if err != nil {
+		return dsgaCreationPolicy{}, err
+	}
+	c.automaticCPU = grid
 	if !row.supportsBirthMemory(b.MinMem, b.MaxMem) {
 		return dsgaCreationPolicy{}, errDSGAProjectBounds
 	}

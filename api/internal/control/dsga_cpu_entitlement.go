@@ -41,27 +41,33 @@ func dsgaCPUEntitlementQualified(vm *vmv1.VirtualMachine) bool {
 type dsgaCPUObserve func(context.Context, journal.Binding, string) (*runnercpu.Observation, error)
 
 func observeDSGACPUEntitlement(ctx context.Context, k *kubeClient, vm *vmv1.VirtualMachine) error {
+	_, err := readDSGACPUEntitlement(ctx, k, vm)
+	return err
+}
+
+// 签发与就绪检查使用同一条有 nonce 的原 Runner 读回路径。
+func readDSGACPUEntitlement(ctx context.Context, k *kubeClient, vm *vmv1.VirtualMachine) (*runnercpu.Observation, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if !dsgaCPUEntitlementQualified(vm) {
-		return errDSGAInitializationPending
+		return nil, errDSGAInitializationPending
 	}
 	if vm.Spec.DSGABootstrap.RuntimeContractVersion == 0 {
-		return nil
+		return nil, nil
 	}
 	if k == nil {
-		return errDSGAInitializationPending
+		return nil, errDSGAInitializationPending
 	}
 	observe := k.cpuObserve
 	if observe == nil {
 		clients, vms, err := newDSGAKubeClients(k)
 		if err != nil {
-			return errors.Join(errDSGAInitializationPending, err)
+			return nil, errors.Join(errDSGAInitializationPending, err)
 		}
 		reader, err := cpureader.New(clients.CoreV1(), vms.NeonvmV1())
 		if err != nil {
-			return errors.Join(errDSGAInitializationPending, err)
+			return nil, errors.Join(errDSGAInitializationPending, err)
 		}
 		observe = reader.Observe
 	}
@@ -71,10 +77,10 @@ func observeDSGACPUEntitlement(ctx context.Context, k *kubeClient, vm *vmv1.Virt
 	// 的实际 cpu.max/Guest online。不能用历史 Condition、摘要或成功缓存替代。
 	fact, err := observe(ctx, binding, boot.ComputeInstanceID)
 	if err != nil {
-		return errors.Join(errDSGAInitializationPending, err)
+		return nil, errors.Join(errDSGAInitializationPending, err)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	maximum, committed, budgetErr := vm.Spec.DSGARuntimeCPUBudget()
 	if fact == nil || budgetErr != nil || fact.Validate() != nil || fact.Pending ||
@@ -84,13 +90,13 @@ func observeDSGACPUEntitlement(ctx context.Context, k *kubeClient, vm *vmv1.Virt
 		fact.MaximumMillicores != maximum || fact.CommittedMillicores != committed ||
 		fact.TargetMillicores != uint32(vm.Spec.Guest.CPUs.Use) || fact.OnlineVCPUs != vm.Spec.Guest.CPUs.Use.RoundedUp() ||
 		fact.MaximumVCPUs != vm.Spec.Guest.CPUs.Max.RoundedUp() {
-		return errDSGAInitializationPending
+		return nil, errDSGAInitializationPending
 	}
 	actual, err := fact.Millicores()
 	if err != nil || actual != uint32(vm.Spec.Guest.CPUs.Use) {
-		return errDSGAInitializationPending
+		return nil, errDSGAInitializationPending
 	}
-	return nil
+	return fact, nil
 }
 
 func (binding *dsgaCreationBinding) originalReadyCompute(ctx context.Context) (*dsgaCreationBinding, *vmv1.VirtualMachine, error) {

@@ -86,7 +86,10 @@ func (s *server) dsgaCreationFailure(w http.ResponseWriter, r *http.Request, err
 		hint := *correction
 		values := r.Header.Values("X-Neon-Compute-Sizing")
 		if r.Method == http.MethodPost && len(values) == 1 && values[0] == "cpu-step-milli" {
-			hint.CPUStepMilli = dsgaCPUStepMilli
+			hint.CPUStepMilli = hint.cpuStep
+			if hint.CPUStepMilli == 0 {
+				hint.CPUStepMilli = dsgaCPUStepMilli
+			}
 		}
 		jsonResponse(w, http.StatusUnprocessableEntity, hint.response(requestID(r)))
 	case errors.Is(err, errDSGACreationAuthority):

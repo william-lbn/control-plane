@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -63,6 +64,11 @@ func newDSGAResumePlan(p createPayload, previous dsgaCreationPlan, policy dsgaCr
 	next, err := newDSGACreationPlan(p, policy, now)
 	if err != nil {
 		return dsgaCreationPlan{}, err
+	}
+	// 唤醒不能把历史的 CPU 上限转换成自动授权，也不能扩大或更换原用户档位。
+	a, b := previous.AutomaticCPU, next.AutomaticCPU
+	if (a == nil) != (b == nil) || a != nil && (a.Step != b.Step || !slices.Equal(a.Targets, b.Targets)) {
+		return dsgaCreationPlan{}, errDSGACreationPlan
 	}
 	// Registered logical slots belong to the retained timeline. Keep its
 	// established retention setting across compute generations.

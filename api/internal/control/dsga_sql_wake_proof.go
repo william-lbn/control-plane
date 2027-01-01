@@ -98,7 +98,7 @@ func readDSGASQLWakeSource(ctx context.Context, db dsgaSQLWakeReader, project, e
 	}
 	var suspended dsgaSuspensionPayload
 	var frozen dsgaSuspensionIntent
-	var ref dsgaSupplyObject
+	var ref dsgaRuntimeReceipt
 	if !automatic || source.Version < 1 || source.Role != dsgaApplicationRole || source.Selector != selector(endpoint) ||
 		source.origin == "" || dsgapi.ValidateIncarnation(source.originIncarnation) != nil ||
 		decodeDSGAObject(payload, &suspended) != nil || !suspended.matches(runtime) ||

@@ -227,7 +227,7 @@ func (s *server) reconcileEndpointBounds(ctx context.Context, id, worker string,
 	if err != nil {
 		return err
 	}
-	if err = writeDSGASelection(ctx, clients, cm, current, intent); err != nil {
+	if err = s.writeCPUBoundPolicy(ctx, id, worker, clients, endpoint, vm, cm, current, intent); err != nil {
 		return err
 	}
 	desired := intent.Next.Digest()
@@ -248,9 +248,16 @@ func writeDSGASelection(ctx context.Context, clients kubernetes.Interface, cm *c
 	if string(cm.UID) != intent.SelectionUID {
 		return errDSGACreationIdentity
 	}
+	// CPU 选择的内存变更必须走带证明的原子版本切换。暂停则撤销原关联。
+	if (current.CPU != nil || intent.Next.CPU != nil) && intent.Next.SuspensionOperation == "" {
+		return errDSGACreationIdentity
+	}
 	currentDigest := current.Digest()
 	desired := intent.Next.Digest()
 	if currentDigest == desired {
+		if intent.Next.SuspensionOperation != "" && cm.Annotations[runtimeselection.CPUApprovalUID] != "" {
+			return errDSGACreationIdentity
+		}
 		return nil
 	}
 	if currentDigest != intent.PreviousSHA256 || current.Instance != intent.Next.Instance || current.Qualification != intent.Next.Qualification ||
@@ -260,6 +267,9 @@ func writeDSGASelection(ctx context.Context, clients kubernetes.Interface, cm *c
 	raw, _ := json.Marshal(intent.Next)
 	cm = cm.DeepCopy()
 	cm.Data[runtimeselection.DataKey] = string(raw)
+	if intent.Next.SuspensionOperation != "" {
+		delete(cm.Annotations, runtimeselection.CPUApprovalUID)
+	}
 	updated := &core.ConfigMap{}
 	// One resourceVersion CAS. A lost response is recovered by reading the same
 	// ConfigMap UID and exact digest from the persisted intent.
@@ -269,7 +279,7 @@ func writeDSGASelection(ctx context.Context, clients kubernetes.Interface, cm *c
 	}
 	binding := journal.Binding{Namespace: current.Namespace, Name: current.Name, VMUID: types.UID(current.Instance.VMUID), Incarnation: current.Incarnation}
 	applied, err := runtimeselection.Decode(updated, binding, cm.Namespace)
-	if err != nil || updated.UID != cm.UID || applied.Digest() != desired {
+	if err != nil || updated.UID != cm.UID || applied.Digest() != desired || intent.Next.SuspensionOperation != "" && updated.Annotations[runtimeselection.CPUApprovalUID] != "" {
 		return errDSGACreationIdentity
 	}
 	return nil

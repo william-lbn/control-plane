@@ -180,7 +180,7 @@ func (s *server) runtimeChoices() (runtimes, flavors []postgresRuntimeOption) {
 	versions := make(map[scope]string)
 	for i, p := range policies {
 		option := postgresRuntimeOption{PostgresVersion: p.Creation.postgresVersion(), RegionID: p.Region, CreateEnabled: enabled,
-			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, CPUStepMilli: dsgaCPUStepMilli, MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
+			MemoryScaling: "vm_and_postgres", Bounds: p.Bounds, CPUStepMilli: p.cpuStep(), MemorySlotMiB: p.Creation.MemorySlotBytes / (1 << 20),
 			MemoryBirthRanges: birthRanges[i]}
 		key := scope{option.PostgresVersion, option.RegionID}
 		if versions[key] == "" {

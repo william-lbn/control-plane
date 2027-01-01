@@ -69,6 +69,7 @@ type dsgaNativeBootstrap struct {
 
 type dsgaCreationPlan struct {
 	dsgaCreationIdentity
+	AutomaticCPU *dsgaCPUGrid `json:"automatic_cpu,omitempty"`
 	// Absent in previously persisted plans. Their immutable startup bytes
 	// must match the originally prepared Secret even after this upgrade.
 	CacheLFCBootMaximumMiB uint32 `json:"cache_lfc_boot_maximum_mib,omitempty"`
@@ -115,6 +116,8 @@ func (ref dsgaCredentialReference) validate() error {
 // 策略来自受信任的平台配置，不是公开创建请求中的可选字段。此值仅在接受前
 // 快照；worker只加载已经提交的完整plan，不能重读env选择模式/镜像/内存下限。
 type dsgaCreationPolicy struct {
+	// 本次用户选择在准入时派生，不能从配置或请求直接反序列化。
+	automaticCPU *dsgaCPUGrid
 	// 缺省17仅兼容已部署单版本配置；新版发行目录必须显式选择。
 	PostgresVersion        uint32                     `json:"postgres_version,omitempty"`
 	NativeBootstrapVersion dsgaNativeBootstrapVersion `json:"native_bootstrap_version,omitempty"`
@@ -226,7 +229,7 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 		return errDSGACreationPlan
 	}
 	accepted, err := time.Parse(time.RFC3339Nano, plan.AcceptedAt)
-	if err != nil || accepted.Unix() <= 0 || accepted.UTC().Format(time.RFC3339Nano) != plan.AcceptedAt {
+	if err != nil || !plan.validCPUChoice(p, accepted) || accepted.Unix() <= 0 || accepted.UTC().Format(time.RFC3339Nano) != plan.AcceptedAt {
 		return errDSGACreationPlan
 	}
 	if p.ProjectID == "" || p.BranchID == "" || !dsgaStorageID.MatchString(p.TenantID) || !dsgaStorageID.MatchString(p.TimelineID) ||
@@ -305,7 +308,7 @@ func makeDSGACreationPlan(p createPayload, policy dsgaCreationPolicy, now time.T
 		policy.LogicalBufferDemand = true
 	}
 	plan := dsgaCreationPlan{dsgaCreationIdentity: dsgaCreationIdentity{NativeBootstrapVersion: policy.NativeBootstrapVersion, ProtocolVersion: 1, PostgresVersion: policy.postgresVersion(), Namespace: policy.Namespace, Incarnation: hex.EncodeToString(entropy[:16]), ComputeInstanceID: "ci_" + hex.EncodeToString(entropy[16:32])},
-		Image: policy.Image, FlavorID: policy.FlavorID, LogicalBufferDemand: policy.LogicalBufferDemand, SlotWALKeepMiB: policy.SlotWALKeepMiB,
+		AutomaticCPU: policy.automaticCPU.clone(), Image: policy.Image, FlavorID: policy.FlavorID, LogicalBufferDemand: policy.LogicalBufferDemand, SlotWALKeepMiB: policy.SlotWALKeepMiB,
 		OperationUUID: fmt.Sprintf("%s-%s-%s-%s-%s", uuid[:8], uuid[8:12], uuid[12:16], uuid[16:20], uuid[20:]),
 		AcceptedAt:    now.UTC().Format(time.RFC3339Nano), MemorySlotBytes: policy.MemorySlotBytes, Budget: policy.Budget, VM: policy.VM.clone(), Storage: policy.Storage}
 	maximum := plan.VM.cacheAllocationProfile().lfcMaximumMiB()
@@ -313,6 +316,13 @@ func makeDSGACreationPlan(p createPayload, policy dsgaCreationPolicy, now time.T
 		return dsgaCreationPlan{}, errDSGACreationPlan
 	}
 	plan.CacheLFCBootMaximumMiB = uint32(maximum)
+	// 只从受信目录的原始声明生成自动 CPU 授权。内存投影可能消耗选档标志。
+	if plan.AutomaticCPU != nil {
+		s := plan.VM.supply()
+		if s == nil || s.QualifiedBirthVersion != 1 || !policy.RetainedCatalog {
+			return dsgaCreationPlan{}, errDSGACreationPlan
+		}
+	}
 	if supply := plan.VM.supply(); supply != nil && supply.QualifiedBirthVersion == 1 {
 		if err := plan.selectBirthTargets(p); err != nil {
 			return dsgaCreationPlan{}, err
