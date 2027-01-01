@@ -267,6 +267,22 @@ async function originalDispatch(read: Reader, base: string, s: DeliveryScope) {
   return page.items[0];
 }
 
+async function readAcceptedRedrive(read: Reader, path: string, accepted: string) {
+  const seen = new Set<string>();
+  let url = path;
+  for (;;) {
+    const page = await read(url);
+    assert(Array.isArray(page.items));
+    const matches = page.items.filter((item: { id: string }) => item.id === accepted);
+    if (matches.length === 1) return matches[0];
+    assert.equal(matches.length, 0);
+    const cursor = page.next_after;
+    assert(typeof cursor === 'string' && cursor && !seen.has(cursor), 'Missing accepted redrive');
+    seen.add(cursor);
+    url = path + '?' + new URLSearchParams({ after: cursor });
+  }
+}
+
 export async function readOrderDelivery(
   file: string,
   site: Site,
@@ -276,6 +292,7 @@ export async function readOrderDelivery(
   readEffect: () => Promise<unknown>,
   streamFile?: string,
   isolation?: { file: string; operator: APIRequestContext },
+  acceptedRedrive?: string,
 ) {
   let stage = 'private inputs';
   try {
@@ -291,11 +308,24 @@ export async function readOrderDelivery(
     stage = 'Functions dispatch';
     const occurrence = await originalDispatch(read, base, s);
     assert(occurrence.private_deployment_id === handler.active_deployment);
-    const dispatch = dispatchReceipt(occurrence, s, downloaded);
-    // request_event_id on the occurrence is the first attached attempt.
-    // Only the last delivery's completed request journal proves its deployment.
+    let delivery = occurrence;
+    if (acceptedRedrive !== undefined) {
+      stage = 'accepted redrive for the original event';
+      assert.match(acceptedRedrive, /^fti_[a-f0-9]{64}$/);
+      assert(occurrence.redrive_succeeded === true && occurrence.redrive_active === false);
+      const list = base + '/functions-triggers/' + s.trigger_id + '/invocations';
+      delivery = await readAcceptedRedrive(read, list, acceptedRedrive);
+      assert(delivery.private_deployment_id === handler.active_deployment);
+    }
+    const dispatch = dispatchReceipt(
+      occurrence,
+      s,
+      downloaded,
+      acceptedRedrive === undefined ? undefined : { accepted: acceptedRedrive, child: delivery },
+    );
+    // The physical delivery ID links the request journal to its final attempt.
     stage = 'completed request for the final Functions attempt';
-    const final = occurrence.successful_attempt;
+    const final = delivery.successful_attempt;
     assert(
       final &&
         dispatch.attempts <= 3 &&
@@ -306,14 +336,14 @@ export async function readOrderDelivery(
         /^fni_[a-f0-9]{16}$/.test(final.instance_id) &&
         typeof final.request_event_id === 'string' &&
         /^fre_[a-f0-9]{24}$/.test(final.request_event_id) &&
-        final.request_id === dispatch.invocation + '-' + dispatch.attempts &&
+        final.request_id === delivery.id + '-' + dispatch.attempts &&
         final.channel === 'object_storage' &&
         final.method === 'POST' &&
         final.outcome === 'completed' &&
         final.application_status === dispatch.status &&
         Number.isSafeInteger(final.response_bytes) &&
         final.response_bytes >= 0 &&
-        final.response_bytes === occurrence.response_bytes &&
+        final.response_bytes === delivery.response_bytes &&
         typeof final.finished_at === 'string' &&
         Number.isFinite(Date.parse(final.finished_at)),
     );

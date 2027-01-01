@@ -66,7 +66,7 @@ type Dispatch = {
   object: { bucket_name: string; object_key: string; sha256: string; size: number };
 };
 
-export function dispatchReceipt(
+function assertObjectDispatch(
   row: Dispatch,
   s: DeliveryScope,
   file: ReturnType<typeof receiptObject>,
@@ -76,27 +76,52 @@ export function dispatchReceipt(
       row.trigger_id === s.trigger_id &&
       row.trigger_version_token === s.trigger_version &&
       row.object_event_id === s.event_id &&
-      row.parent_invocation_id === null &&
       typeof row.id === 'string' &&
       /^fti_[a-f0-9]{64}$/.test(row.id) &&
-      row.logical_invocation_id === row.id &&
       row.object.bucket_name === s.bucket &&
       row.object.object_key === s.object_key &&
       row.object.sha256 === file.sha256 &&
-      row.object.size === file.size &&
-      row.state === 'succeeded' &&
-      Number.isSafeInteger(row.application_status) &&
-      row.application_status >= 200 &&
-      row.application_status < 300 &&
-      Number.isSafeInteger(row.attempts) &&
-      row.attempts > 0,
-    'Missing a successful original dispatch for the matching object',
+      row.object.size === file.size,
+    'Dispatch does not match the uploaded object',
   );
+}
+
+export function dispatchReceipt(
+  row: Dispatch,
+  s: DeliveryScope,
+  file: ReturnType<typeof receiptObject>,
+  recovery?: { accepted: string; child: Dispatch },
+) {
+  assertObjectDispatch(row, s, file);
+  assert(row.parent_invocation_id === null && row.logical_invocation_id === row.id);
+  if (recovery) {
+    const { accepted, child } = recovery;
+    assertObjectDispatch(child, s, file);
+    assert(
+      (row.state === 'failed' || row.state === 'outcome_unknown') &&
+        child.id === accepted &&
+        child.id !== row.id &&
+        child.parent_invocation_id === row.id &&
+        child.logical_invocation_id === row.id,
+      'Unconfirmed manual redrive for this original dispatch',
+    );
+  }
+  const delivery = recovery ? recovery.child : row;
+  assert(
+    delivery.state === 'succeeded' &&
+      Number.isSafeInteger(delivery.application_status) &&
+      delivery.application_status >= 200 &&
+      delivery.application_status < 300 &&
+      Number.isSafeInteger(delivery.attempts) &&
+      delivery.attempts > 0,
+    'Missing a successful dispatch for the matching object',
+  );
+  // The application and Realtime use the original logical invocation ID.
   return {
     invocation: row.id,
     event: row.object_event_id,
-    attempts: row.attempts,
-    status: row.application_status,
+    attempts: delivery.attempts,
+    status: delivery.application_status,
   };
 }
 

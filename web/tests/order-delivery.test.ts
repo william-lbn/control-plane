@@ -102,3 +102,58 @@ test('a named query must return exactly the retained order, independent of colum
     assert.throws(() => snapshotReceipt(invalid, order));
   }
 });
+
+const failed = { ...invocation, state: 'failed', application_status: 409 };
+const accepted = 'fti_' + '1'.repeat(64);
+const child = { ...invocation, parent_invocation_id: invocation.id, id: accepted, attempts: 1 };
+
+test('order redrive retains logical identity and successful child attempt', () => {
+  for (const state of ['failed', 'outcome_unknown']) {
+    const original = { ...failed, state };
+    const result = dispatchReceipt(original, scope, file, { accepted, child });
+    assert.equal(result.invocation, original.id);
+    assert.equal(result.attempts, 1);
+    assert.equal(result.status, 201);
+    assert.throws(() => dispatchReceipt(original, scope, file));
+    assert.throws(() => dispatchReceipt(child, scope, file));
+  }
+});
+
+test('order redrive requires the accepted delivery and immutable parent', () => {
+  const other = 'fti_' + '2'.repeat(64);
+  for (const patch of [
+    { id: other },
+    { logical_invocation_id: other },
+    { parent_invocation_id: other },
+    { parent_invocation_id: null },
+  ]) {
+    const evidence = { accepted, child: { ...child, ...patch } };
+    assert.throws(() => dispatchReceipt(failed, scope, file, evidence));
+  }
+  const same = { accepted: failed.id, child: { ...child, id: failed.id } };
+  assert.throws(() => dispatchReceipt(failed, scope, file, same));
+});
+
+test('order redrive requires the original trigger and object on both records', () => {
+  for (const patch of [
+    { trigger_version_token: '8' },
+    { object_event_id: 'soe_' + 'a'.repeat(32) },
+    { object: { ...child.object, size: file.size + 1 } },
+  ]) {
+    const evidence = { accepted, child: { ...child, ...patch } };
+    assert.throws(() => dispatchReceipt(failed, scope, file, evidence));
+    const original = { ...failed, ...patch };
+    assert.throws(() => dispatchReceipt(original, scope, file, { accepted, child }));
+  }
+});
+
+test('order redrive cannot replace a successful or pending delivery', () => {
+  for (const state of ['succeeded', 'dispatching', 'skipped', 'queued']) {
+    const original = { ...invocation, state };
+    assert.throws(() => dispatchReceipt(original, scope, file, { accepted, child }));
+  }
+  for (const patch of [{ attempts: 0 }, { state: 'failed' }, { application_status: 429 }]) {
+    const evidence = { accepted, child: { ...child, ...patch } };
+    assert.throws(() => dispatchReceipt(failed, scope, file, evidence));
+  }
+});
