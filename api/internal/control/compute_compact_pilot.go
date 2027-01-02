@@ -90,13 +90,22 @@ func compactSuccessor(old, next string) bool {
 	return ok && ok2 && before == after && a != b
 }
 
+// Keep legacy compatibility separate from the committed CPU contract.
+// A v6 release must already prove both guaranteed Runner reservations.
+func compactPilotBase(row dsgaProjectPolicy) bool {
+	v := row.Creation.VM
+	if !row.DefaultFlavor || row.Creation.FlavorID != "standard" || v.PrivatePrewarm != nil || v.fixedMemoryProfile() {
+		return false
+	}
+	return (v.ProtocolVersion == 5 && v.RuntimeContractVersion == 0) || row.ordinaryCommittedCPU()
+}
+
 func (p computePilot) compactProjection(base, trial dsgaProjectPolicy) bool {
 	m := p.Compact
 	c, b := trial.Creation, base.Creation
 	v := c.VM
-	if p.Version != compactPilotVersion || !p.validPilotSelection() || !base.DefaultFlavor || b.FlavorID != "standard" ||
+	if p.Version != compactPilotVersion || !p.validPilotSelection() || !compactPilotBase(base) ||
 		base.Region != p.Region || trial.Region != p.Region || c.PostgresVersion != p.PG || b.PostgresVersion != p.PG ||
-		b.VM.ProtocolVersion != 5 || b.VM.fixedMemoryProfile() || b.VM.PrivatePrewarm != nil ||
 		trial.Bounds != p.Bounds || trial.DefaultFlavor || c.FlavorID != p.Flavor || trial.ComputeSizing != nil ||
 		v.CompactBoot == nil || v.validateCompactCatalogAdmission() != nil || v.GenericGuest == nil || v.GenericGuest.PostgresBirth == nil ||
 		v.supply() == nil || v.supply().hasAutomaticPolicy() || v.supply().CacheAllocation != nil ||

@@ -225,3 +225,45 @@ func TestCompactNormalIncludesKernelAndCounterGap(t *testing.T) {
 		t.Fatal("one page beyond the ceiling")
 	}
 }
+
+// A private qualification appends one fixed row. The installed standard
+// release may already use the committed CPU contract. Its grid and resource
+// envelope are checked in place and never copied as an approval for the trial.
+func TestCompactParentCommittedRelease(t *testing.T) {
+	_, row := cpuGridRelease(t)
+	before := ordinaryBytes(t, row)
+	if !compactPilotBase(row) || !bytes.Equal(before, ordinaryBytes(t, row)) {
+		t.Fatal("committed standard base was rejected or mutated")
+	}
+}
+
+func TestCompactParentRejectsContractDrift(t *testing.T) {
+	for _, mutate := range []func(*dsgaProjectPolicy){
+		func(r *dsgaProjectPolicy) { r.Creation.VM.RuntimeContractVersion = 0 },
+		func(r *dsgaProjectPolicy) { r.Creation.VM.ProtocolVersion++ },
+		func(r *dsgaProjectPolicy) { r.DefaultFlavor = false },
+		func(r *dsgaProjectPolicy) { r.ComputeSizing = nil },
+		func(r *dsgaProjectPolicy) { r.ComputeSizing.RunnerFloor.CPULimitMilli++ },
+		func(r *dsgaProjectPolicy) { r.Creation.VM.RunnerPodResources.CPULimitMilli++ },
+		func(r *dsgaProjectPolicy) { r.Creation.VM.ResourceLimits.HugePools[0].Pages++ },
+	} {
+		_, row := cpuGridRelease(t)
+		mutate(&row)
+		if compactPilotBase(row) {
+			t.Fatal("drifted standard contract accepted")
+		}
+	}
+}
+
+func TestCompactParentRejectsOtherProfiles(t *testing.T) {
+	for _, pg := range []uint32{17, 18} {
+		_, base, trial := compactPilotInput(t, pg)
+		if !compactPilotBase(base) || compactPilotBase(trial) {
+			t.Fatal("standard and private profiles confused")
+		}
+		base.Creation.VM.RuntimeContractVersion = 1
+		if compactPilotBase(base) {
+			t.Fatal("mixed legacy and committed contract accepted")
+		}
+	}
+}
