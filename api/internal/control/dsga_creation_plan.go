@@ -245,7 +245,7 @@ func (plan dsgaCreationPlan) validate(p createPayload) error {
 		return errDSGACreationPlan
 	}
 	if !plan.VM.runnerSourceMatches(plan.Image, plan.PostgresVersion, p.MinCPU, p.MaxCPU) ||
-		plan.VM.validatePodResourcesForBounds(p.MaxCPU, p.MaxMem) != nil || plan.VM.validateCompactGeometry(plan.FlavorID, p.MinCPU, p.MaxCPU, p.MinMem, p.MaxMem) != nil {
+		plan.VM.validateLaunchResources(p.MinCPU, p.MaxCPU, p.MaxMem) != nil || plan.VM.validateCompactGeometry(plan.FlavorID, p.MinCPU, p.MaxCPU, p.MinMem, p.MaxMem) != nil {
 		return errDSGACreationPlan
 	}
 	minGuest, maxGuest := uint64(p.MinMem)*(1<<20), uint64(p.MaxMem)*(1<<20)

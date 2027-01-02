@@ -120,7 +120,7 @@ func (row dsgaProjectPolicy) ordinaryCommittedCPU() bool {
 
 // 仅在发行明确覆盖该档位与内存组合时展示可变 CPU。缺失授权时保持原值。
 func (row dsgaProjectPolicy) singleCPUAtBirth() bool {
-	return row.ComputeSizing != nil && (row.Creation.VM.CompactBoot != nil || row.Creation.VM.ProtocolVersion == 6 && !row.cpuAutomationReady())
+	return row.ComputeSizing != nil && (row.Creation.VM.CompactBoot != nil || row.Creation.VM.ProtocolVersion == 6) && !row.cpuAutomationReady()
 }
 
 // Reserve against both selected maxima, not the initial load. Preserve the
@@ -183,11 +183,6 @@ func (row dsgaProjectPolicy) creationForBounds(b createBounds) (dsgaCreationPoli
 	if row.ComputeSizing == nil {
 		return c, nil
 	}
-	grid, err := row.selectedCPU(b)
-	if err != nil {
-		return dsgaCreationPolicy{}, err
-	}
-	c.automaticCPU = grid
 	if !row.supportsBirthMemory(b.MinMem, b.MaxMem) {
 		return dsgaCreationPolicy{}, errDSGAProjectBounds
 	}
@@ -197,6 +192,11 @@ func (row dsgaProjectPolicy) creationForBounds(b createBounds) (dsgaCreationPoli
 		}
 		return row.bindCompactSize(b)
 	}
+	grid, err := row.selectedCPU(b)
+	if err != nil {
+		return dsgaCreationPolicy{}, err
+	}
+	c.automaticCPU = grid
 	resources, err := row.projectRunner(b)
 	if err != nil {
 		return dsgaCreationPolicy{}, err

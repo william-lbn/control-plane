@@ -1,8 +1,8 @@
 package control
 
-// A catalog may qualify an interval of fixed CPU choices for one boot image.
-// The selected CPU is fixed for the lifetime of that VM. A catalog without
-// compute_sizing keeps the single original geometry, including during recovery.
+// Choosing between fixed sizes never grants elasticity. A variable quota
+// requires a separate, complete CPU grid for the same qualified boot image.
+// Without compute_sizing the original geometry remains frozen.
 func (row dsgaProjectPolicy) selectableCompact() bool {
 	return row.Creation.VM.CompactBoot != nil && row.ComputeSizing != nil
 }
@@ -51,15 +51,20 @@ func (row dsgaProjectPolicy) validateCompactSizing() error {
 // shared runtime, its Pod template or another request's boot declaration.
 func (row dsgaProjectPolicy) bindCompactSize(b createBounds) (dsgaCreationPolicy, error) {
 	c := row.Creation
-	if !row.selectableCompact() || !row.containsCompute(b) || b.MinCPU != b.MaxCPU || b.MinMem != b.MaxMem ||
+	if !row.selectableCompact() || !row.containsCompute(b) || b.MinMem != b.MaxMem ||
 		b.MinCPU <= 0 || b.MaxCPU > 1<<31-1 || c.VM.RunnerPodResources == nil {
 		return dsgaCreationPolicy{}, errDSGAProjectBounds
 	}
+	grid, err := row.selectedCPU(b)
+	if err != nil || (b.MinCPU != b.MaxCPU && grid == nil) {
+		return dsgaCreationPolicy{}, errDSGAProjectBounds
+	}
+	c.automaticCPU = grid
 	c.VM = c.VM.clone()
-	c.VM.CompactBoot.CPUMillicores = uint32(b.MaxCPU)
+	c.VM.CompactBoot.CPUMillicores = uint32(b.MinCPU)
 	c.VM.RunnerPodResources.CPURequestMilli = int64(b.MaxCPU)
 	c.VM.RunnerPodResources.CPULimitMilli = int64(b.MaxCPU)
-	if c.VM.validateCompactProfile() != nil || c.VM.validatePodResourcesForBounds(b.MaxCPU, b.MaxMem) != nil ||
+	if c.VM.validateCompactProfile() != nil || c.VM.validateLaunchResources(b.MinCPU, b.MaxCPU, b.MaxMem) != nil ||
 		c.VM.validateCompactGeometry(c.FlavorID, b.MinCPU, b.MaxCPU, b.MinMem, b.MaxMem) != nil {
 		return dsgaCreationPolicy{}, errDSGACreationPlan
 	}

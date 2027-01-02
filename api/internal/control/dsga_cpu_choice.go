@@ -49,8 +49,15 @@ func (row dsgaProjectPolicy) cpuStep() int {
 // 受信发行、用户明确的两个不同边界与原运行合同缺一不可。
 // 内存弹性、最大预留和 VM 当前值均不授权 CPU 变化。
 func (row dsgaProjectPolicy) cpuAutomationReady() bool {
-	if row.ComputeSizing == nil || !row.ComputeSizing.AutomaticCPU.covers(row.Bounds.MinCPU, row.Bounds.MaxCPU) ||
-		!row.ordinaryCommittedCPU() {
+	if row.ComputeSizing == nil || !row.ComputeSizing.AutomaticCPU.covers(row.Bounds.MinCPU, row.Bounds.MaxCPU) {
+		return false
+	}
+	if row.selectableCompact() {
+		v, b := row.Creation.VM, row.Bounds
+		return row.Creation.RetainedCatalog && v.compactCPUOnly() && row.validateCatalogGeometry() == nil &&
+			b.MinMem == b.MaxMem && row.containsCompute(row.initialBounds())
+	}
+	if !row.ordinaryCommittedCPU() {
 		return false
 	}
 	s := row.Creation.VM.supply()
@@ -79,15 +86,32 @@ func (row dsgaProjectPolicy) selectedCPU(b createBounds) (*dsgaCPUGrid, error) {
 	return &dsgaCPUGrid{Step: g.Step, Targets: slices.Clone(g.Targets[first : last+1]), ValidFor: g.ValidFor}, nil
 }
 
+// A compact CPU policy changes bandwidth only. There must be exactly one
+// qualified memory target and no separate memory or cache authority.
+func (v dsgaVMProfile) compactCPUOnly() bool {
+	if v.CompactBoot == nil || v.GenericGuest == nil || v.GenericGuest.usesRuntime4() || v.PrivatePrewarm != nil ||
+		v.RunnerPodResources == nil || v.validateCompactCatalogAdmission() != nil || v.validateCompactProfile() != nil {
+		return false
+	}
+	s := v.supply()
+	return s != nil && s.CacheAllocation == nil && s.HugePoolCeiling == nil && !s.hasAutomaticPolicy()
+}
+
 func (p dsgaCreationPlan) validCPUChoice(input createPayload, at time.Time) bool {
 	g := p.AutomaticCPU
-	if g == nil {
-		return true
-	}
 	v := p.VM
+	if g == nil {
+		return v.CompactBoot == nil || input.MinCPU == input.MaxCPU
+	}
+	if !g.covers(input.MinCPU, input.MaxCPU) || at.Unix() <= 0 || g.ValidFor > uint64(math.MaxInt64-at.Unix()) || input.EndpointID == "" {
+		return false
+	}
 	s := v.supply()
-	return g.covers(input.MinCPU, input.MaxCPU) && at.Unix() > 0 && g.ValidFor <= uint64(math.MaxInt64-at.Unix()) &&
-		input.EndpointID != "" && p.FlavorID == "standard" && v.ProtocolVersion == 6 &&
+	if v.CompactBoot != nil {
+		return v.compactCPUOnly() && v.validateCompactGeometry(p.FlavorID, input.MinCPU, input.MaxCPU, input.MinMem, input.MaxMem) == nil &&
+			v.validateLaunchResources(input.MinCPU, input.MaxCPU, input.MaxMem) == nil && p.qualifiedCPUAllocation(input, s)
+	}
+	return p.FlavorID == "standard" && v.ProtocolVersion == 6 &&
 		v.RuntimeContractVersion == vmv1.RuntimeContractFixedCPU && v.PrivatePrewarm == nil && v.CompactBoot == nil &&
 		v.RunnerEnvelope == nil && v.RunnerPodResources != nil && v.RunnerPodResources.CPURequestMilli == v.RunnerPodResources.CPULimitMilli &&
 		v.RunnerPodResources.CPURequestMilli >= int64(input.MaxCPU) && s != nil && s.ProtocolVersion == 1 &&

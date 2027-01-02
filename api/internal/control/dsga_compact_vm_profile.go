@@ -51,11 +51,37 @@ func (v dsgaVMProfile) validateCompactGeometry(flavor string, minCPU, maxCPU, mi
 	if fixed == nil {
 		return nil
 	}
-	if flavor == "" || minCPU <= 0 || minMem <= 0 || minCPU != maxCPU || minMem != maxMem ||
+	if flavor == "" || minCPU <= 0 || minMem <= 0 || maxCPU < minCPU || maxCPU > 1<<31-1 || minMem != maxMem ||
 		uint64(minCPU) != uint64(fixed.CPUMillicores) || uint64(minMem)<<20 != uint64(fixed.MemoryBytes) ||
-		v.RunnerPodResources == nil || v.RunnerPodResources.CPURequestMilli != int64(minCPU) ||
-		v.RunnerPodResources.CPULimitMilli != int64(minCPU) {
+		v.RunnerPodResources == nil || v.RunnerPodResources.CPURequestMilli != int64(maxCPU) ||
+		v.RunnerPodResources.CPULimitMilli != int64(maxCPU) {
 		return errDSGACreationPlan
 	}
+	if minCPU != maxCPU {
+		top := *fixed
+		top.CPUMillicores = uint32(maxCPU)
+		if v.validateCompactCatalogAdmission() != nil || fixed.Validate() != nil || top.Validate() != nil ||
+			vmv1.MilliCPU(minCPU).RoundedUp() != vmv1.MilliCPU(maxCPU).RoundedUp() {
+			return errDSGACreationPlan
+		}
+	}
 	return nil
+}
+
+// Check both the actual startup quota and the reserved ceiling against the
+// original image envelope. Do not rewrite the boot record or the shared Pod.
+func (v dsgaVMProfile) validateLaunchResources(low, high, memory int) error {
+	if v.CompactBoot != nil && low != high && v.RunnerEnvelope != nil {
+		if low <= 0 || high <= low || high > 1<<31-1 || int64(low) < v.RunnerEnvelope.MinCPU ||
+			low%dsgaCPUStepMilli != 0 || int64(low) != int64(v.CompactBoot.CPUMillicores) || v.CompactBoot.Validate() != nil {
+			return errDSGACreationPlan
+		}
+		top := *v.CompactBoot
+		top.CPUMillicores = uint32(high)
+		if top.Validate() != nil {
+			return errDSGACreationPlan
+		}
+		v.CompactBoot = &top
+	}
+	return v.validatePodResourcesForBounds(high, memory)
 }

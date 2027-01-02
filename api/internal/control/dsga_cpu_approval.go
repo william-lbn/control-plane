@@ -70,7 +70,7 @@ func (b *dsgaCreationBinding) prepareCPU(ctx context.Context, plan dsgaCreationP
 	if current.digest != b.digest || current.vmUID != s.Instance.VMUID || current.configUID != b.configUID ||
 		vm.Status.RestartCount != 0 || vm.Status.PodName != q.RunnerPodName || vm.Status.Node != q.NodeName ||
 		vm.Labels["neon-control/project-id"] != current.intent.ProjectID || vm.Labels["neon-control/endpoint-id"] != current.intent.EndpointID ||
-		s.Generation != 1 || s.ProtocolVersion != 1 || s.CPU != nil || s.Automatic == nil || s.SuspensionOperation != "" {
+		s.Generation != 1 || s.ProtocolVersion != 1 || s.CPU != nil || !plan.cpuBirthPolicy(s) || s.SuspensionOperation != "" {
 		return nil, errDSGACreationIdentity
 	}
 	fact, err := readDSGACPUEntitlement(ctx, b.server.kube, vm)
@@ -87,15 +87,28 @@ func (b *dsgaCreationBinding) prepareCPU(ctx context.Context, plan dsgaCreationP
 	return acceptedCPUApproval(plan, current.intent.createPayload, current.operationID, version, fact, s, time.Now())
 }
 
+// An ordinary selection must retain its memory policy. A compact selection
+// must keep its single memory allocation and cannot inherit another policy.
+func (plan dsgaCreationPlan) cpuBirthPolicy(s *runtimeselection.Selection) bool {
+	if s == nil || s.CacheAutomatic != nil || s.CacheAllocationQualification != nil {
+		return false
+	}
+	if plan.VM.CompactBoot != nil {
+		return s.Automatic == nil && plan.VM.compactCPUOnly()
+	}
+	return s.Automatic != nil
+}
+
 func acceptedCPUApproval(plan dsgaCreationPlan, p createPayload, op string, v int64, f *runnercpu.Observation, s *runtimeselection.Selection, now time.Time) (*runtimeselection.CPUApproval, error) {
 	c, err := plan.cpuIntent(p, op, v)
 	if err != nil || s == nil || s.Validate() != nil || s.CPU != nil || s.ProtocolVersion != 1 || s.Generation != 1 ||
 		s.Instance.ComputeInstanceID != plan.ComputeInstanceID || s.Incarnation != plan.Incarnation ||
-		s.Name != kubeName(p.EndpointID) || s.Namespace != plan.Namespace || s.Automatic == nil || s.SuspensionOperation != "" ||
+		s.Name != kubeName(p.EndpointID) || s.Namespace != plan.Namespace || !plan.cpuBirthPolicy(s) || s.SuspensionOperation != "" ||
 		now.Unix() < int64(c.IssuedAtUnix) || now.Unix() >= int64(c.ExpiresAtUnix) ||
 		f == nil || f.Pending || f.ObservedBootTimeNS == 0 || f.Generation <= 0 || f.Validate() != nil || runnercpu.ValidateObservationNonce(f.ObservationNonce) != nil ||
 		f.Identity.VMUID != s.Instance.VMUID || f.Identity.Incarnation != s.Incarnation || f.Identity.ComputeInstanceID != plan.ComputeInstanceID ||
 		!slices.Contains(c.QualifiedMillicores, f.TargetMillicores) || f.MaximumMillicores != c.MaximumMillicores ||
+		(plan.VM.CompactBoot != nil && f.TargetMillicores != c.MinimumMillicores) ||
 		int64(f.CommittedMillicores) != plan.VM.RunnerPodResources.CPURequestMilli {
 		return nil, errDSGACreationIdentity
 	}
