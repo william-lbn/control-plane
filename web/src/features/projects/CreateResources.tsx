@@ -1,3 +1,4 @@
+import { placementNotice } from '../../shared/placementNotice';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError, projectPath } from '../../api';
@@ -512,7 +513,9 @@ export function CreateResource({
     setError(
       current.state === 'cancelled'
         ? '操作已取消，可在操作记录中查看。'
-        : current.error_message || '调谐失败。可在操作记录中查看步骤并重试。',
+        : placementNotice(current) ||
+            current.error_message ||
+            '操作未完成，请在操作记录中查看详情。',
     );
   }
 

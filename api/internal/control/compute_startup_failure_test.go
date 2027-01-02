@@ -111,3 +111,30 @@ func TestWorkerStartupPhaseIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestComputePlacementUsesOnlyConfirmedDeadline(t *testing.T) {
+	wait := vmWaitError{phase: "Pending", runnerReason: "runner_unschedulable", cause: fmt.Errorf("internal tenant data: %w", context.DeadlineExceeded)}
+	err := fmt.Errorf("wait_neonvm_running: %w", wait)
+	got, ok := startupFailureMessage(err, "private message")
+	if !ok || got != placementMessage || strings.Contains(got, "internal") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unsafe or unclassified response: %q", got)
+	}
+}
+
+func TestComputePlacementRejectsUnconfirmedReports(t *testing.T) {
+	for _, update := range []func(*vmWaitError){
+		func(e *vmWaitError) { e.phase = "Running" },
+		func(e *vmWaitError) { e.phase = "Failed" },
+		func(e *vmWaitError) { e.phase = "" },
+		func(e *vmWaitError) { e.cause = context.Canceled },
+		func(e *vmWaitError) { e.cause = errors.New("private upstream failure") },
+		func(e *vmWaitError) { e.runnerReason = "runner_identity_unconfirmed" },
+		func(e *vmWaitError) { e.runnerReason = "runner_image_pull_pending" },
+	} {
+		wait := vmWaitError{phase: "Pending", runnerReason: "runner_unschedulable", cause: context.DeadlineExceeded}
+		update(&wait)
+		if got, ok := startupFailureMessage(wait, "private message"); !ok || got != startupMessage {
+			t.Fatal(got)
+		}
+	}
+}

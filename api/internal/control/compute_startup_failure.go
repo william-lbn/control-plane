@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -65,8 +66,15 @@ func persistedStartupFailure(vm *vmv1.VirtualMachine, podUID string) string {
 	return "runner_container_exited"
 }
 
-// startupMessage is the only readiness error text for users. Operation IDs
-// travel separately and correlate with private Worker events.
+// Only fixed public messages cross the operation boundary. A scheduling
+// condition cannot distinguish insufficient capacity from placement constraints.
+const placementMessage = "No available placement was found for this compute size. Check the original operation before retrying."
+
+func (e vmWaitError) placementUnavailable() bool {
+	return e.phase == "Pending" && e.runnerReason == "runner_unschedulable" &&
+		errors.Is(e.cause, context.DeadlineExceeded) && !errors.Is(e.cause, context.Canceled)
+}
+
 const startupMessage = "Compute could not start. If you need help, share the operation ID with support."
 
 // Native initialization runs after the VM reaches Running. Keep the cause for
@@ -81,7 +89,13 @@ func (e nativeInitializationError) Unwrap() error { return e.cause }
 func startupFailureMessage(err error, fallback string) (string, bool) {
 	var wait vmWaitError
 	var native nativeInitializationError
-	if errors.As(err, &wait) || errors.As(err, &native) {
+	if errors.As(err, &wait) {
+		if wait.placementUnavailable() {
+			return placementMessage, true
+		}
+		return startupMessage, true
+	}
+	if errors.As(err, &native) {
 		return startupMessage, true
 	}
 	return fallback, false

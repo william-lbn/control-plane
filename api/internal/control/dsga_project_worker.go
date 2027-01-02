@@ -429,6 +429,9 @@ func dsgaStartupRunnerReason(vm *vmv1.VirtualMachine, pod *corev1.Pod) string {
 	}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse && condition.Reason == "Unschedulable" {
+			if pod.Spec.NodeName != "" || pod.DeletionTimestamp != nil || vm.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodPending {
+				return "runner_observation_unavailable"
+			}
 			return "runner_unschedulable"
 		}
 	}

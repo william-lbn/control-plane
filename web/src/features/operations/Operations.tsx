@@ -1,3 +1,4 @@
+import { placementNotice } from '../../shared/placementNotice';
 import { useState } from 'react';
 import { api, projectPath } from '../../api';
 import type { Operation } from '../../api';
@@ -108,9 +109,13 @@ export function Operations({
               <span>状态</span>
               {status(detail.state)}
             </div>
-            {detail.error_message && (
+            {(placementNotice(detail, canEdit) || detail.error_message) && (
               <div className="form-error">
-                {detail.error_code} · {detail.error_message}
+                {placementNotice(detail, canEdit) || (
+                  <>
+                    {detail.error_code} · {detail.error_message}
+                  </>
+                )}
               </div>
             )}
             {canEdit && detail.state === 'failed' && detail.retryable && (

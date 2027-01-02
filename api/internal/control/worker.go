@@ -378,6 +378,9 @@ func (s *server) workOnce(ctx context.Context, workerID string) error {
 		state, code, message, retryable = "failed", "function_guest_bootstrap_unavailable", "Original Function guest failed to become ready within 150 seconds of Running; inspect its fixed boot-stage log, then explicitly stop the original instance before resuming retained source", false
 	}
 	message, startupFailed := startupFailureMessage(stepErr, message)
+	if startupFailed && code == "compute_not_ready" && waitErr.placementUnavailable() {
+		code = "compute_placement_unavailable"
+	}
 	// Commit the result and any failure cleanup under the same locked lease.
 	// A stale worker must not change resource state after a successor has claimed
 	// the operation. The service context is used because runCtx may have timed out.

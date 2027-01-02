@@ -201,9 +201,23 @@ func TestDSGAProjectWorkerStartupRunnerReasonsBindToOriginalVM(t *testing.T) {
 			}
 		})
 	}
+	original.Status.Phase = corev1.PodPending
 	original.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable"}}
 	if got := dsgaStartupRunnerReason(vm, &original); got != "runner_unschedulable" {
 		t.Fatalf("missing original scheduling diagnostic: %q", got)
+	}
+	for _, change := range []func(*corev1.Pod){
+		func(p *corev1.Pod) { p.Spec.NodeName = "assigned" },
+		func(p *corev1.Pod) { p.DeletionTimestamp = &metav1.Time{} },
+		func(p *corev1.Pod) { p.Status.Phase = corev1.PodRunning },
+		func(p *corev1.Pod) { p.Status.Phase = corev1.PodUnknown },
+		func(p *corev1.Pod) { p.OwnerReferences[0].UID = "changed" },
+	} {
+		pod := original.DeepCopy()
+		change(pod)
+		if dsgaStartupRunnerReason(vm, pod) == "runner_unschedulable" {
+			t.Fatal("stale condition cannot report placement failure")
+		}
 	}
 }
 

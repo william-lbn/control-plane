@@ -1,3 +1,4 @@
+import { placementNotice } from '../../shared/placementNotice';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, endpointPath, projectPath } from '../../api';
 import type { Endpoint, Operation } from '../../api';
@@ -149,7 +150,8 @@ export function Compute({
       if (!final) throw new Error('等待操作结果超时，可以继续查询原操作。');
       if (final.state !== 'succeeded') {
         const message = final.state === 'cancelled' ? '操作已取消' : '操作失败';
-        throw new Error(final.error_message || `${message}，请查看操作记录。`);
+        const detail = placementNotice(final) || final.error_message;
+        throw new Error(detail || `${message}，请查看操作记录。`);
       }
       await onChanged();
       lifecycleRequests.current.delete(lifecycleScope);
