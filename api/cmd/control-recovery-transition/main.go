@@ -44,7 +44,8 @@ func transition(parent context.Context) bool {
 	if err != nil || len(raw) > control.RecoveryTransitionMaxBytes || len(raw) == 0 || ctx.Err() != nil {
 		return false
 	}
-	status, err := control.TransitionDSGARecovery(ctx, dsn, os.Args[1], os.Getenv("NEON_DSGA_RECOVERY_ACTOR_ID"), raw)
+	status, err := control.RunArchivedRecovery(ctx, dsn, os.Args[1], os.Getenv("NEON_DSGA_RECOVERY_ACTOR_ID"),
+		os.Getenv("NEON_DSGA_RECOVERY_ARCHIVE"), raw)
 	report := struct {
 		Status string `json:"status"`
 		Input  string `json:"input_sha256"`
